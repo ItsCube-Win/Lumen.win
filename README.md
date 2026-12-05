@@ -85,7 +85,7 @@ Window:AddSettingsTab()
 Lumen:Notify({ Title = "Ready", Text = "Menu loaded", Type = "Success" })
 ```
 
-The full annotated example (every element type) lives in [`example.lua`](example.lua).
+The full annotated example (every element type) lives in [`example.lua`]([example.lua](https://github.com/ItsCube-Win/Lumen.win/blob/main/Example.lua)).
 
 ---
 
