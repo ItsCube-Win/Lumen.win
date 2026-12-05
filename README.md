@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="Api/Russian.md"><img alt="Документация (RU)" src="https://img.shields.io/badge/документация-RU-red?style=flat-square"></a>
+  <a href="Api/Russian.md"><img alt="Dosc (ENG)" src="https://img.shields.io/badge/dosc-ENG-red?style=flat-square"></a>
   <a href="example.lua"><img alt="Example" src="https://img.shields.io/badge/example.lua-view-lightgrey?style=flat-square"></a>
 </p>
 
