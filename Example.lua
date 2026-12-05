@@ -1,182 +1,258 @@
---[[
-    Lumen UI 2.2 — clean starter example
-    Everything below is real API from the current source.
-    Read top-to-bottom: load → window → tab → section → elements.
-]]
 
--- 1. Load the library
+-- Lumen UI example
 local URL = "https://raw.githubusercontent.com/ItsCube-Win/Lumen.win/refs/heads/main/Src/Lumen.win"
+
 local Lumen = loadstring(game:HttpGet(URL))()
 
-
--- 2. Create the window
 local Window = Lumen:CreateWindow({
-    Title     = "Lumen",
-    SubTitle  = "demo",
-    Icon      = "sparkles",
-    Size      = Vector2.new(640, 460),
-    MinSize   = Vector2.new(500, 320),
-    Resizable = true,
-    ToggleKey = Enum.KeyCode.RightShift,
-    Footer    = "RightShift — toggle menu",
-    Theme     = "Sakura",     -- Sakura | Ocean | Mint | Amber | Mono
-    Animation = "Unfold",     -- Unfold | Slide | Zoom
-    Backdrop  = true,
-    Blur      = true,
-    Snow      = { Count = 80, Speed = 1, Wind = 0.3 },   -- false to disable
+	Title = "Lumen",
+	SubTitle = "demo",
+	Icon = "sparkles",
+	Size = Vector2.new(633, 766), -- default size
+	Resizable = true, -- drag the right corners
+	MinSize = Vector2.new(500, 320),
+	ToggleKey = Enum.KeyCode.RightShift,
+	Footer = "RightShift to hide the menu",
+	Theme = "Graphite", -- Graphite, Nord, Slate, Sage, Sand, Rose, Mono, Sakura, Ocean, Mint, Amber
+	Animation = "Unfold", -- Unfold, Slide, Zoom
+	Backdrop = true, -- dim the background
+	Blur = true, -- blur the background
+	Snow = {
+		Style = "Gradient", -- Gradient, Square, Custom (use Image = assetId)
+		Count = 80,
+		Speed = 1,
+		Wind = 0.3,
+		MouseReactive = true, -- slow motion while the cursor is still
+		IdleSpeed = 0.15,
+		MoveSpeed = 2.5,
+	},
 })
 
+---------------------------------------------------------------- Main
+local Main = Window:AddTab({ Name = "Main", Icon = "home" })
+local General = Main:AddSection({ Name = "Elements", Icon = "layout-grid", Side = "Left" })
 
--- 3. Add a tab and a section
-local Main    = Window:AddTab({ Name = "Main", Icon = "home" })
-local General = Main:AddSection({
-    Name        = "General",
-    Icon        = "layout-grid",
-    Side        = "Left",     -- "Left" | "Right"
-    Collapsible = true,
-    Collapsed   = false,
-})
-
-
--- 4. Toggle (+ nested keybind and color picker)
 local music = General:AddToggle({
-    Name     = "Music",
-    Flag     = "music",       -- unique id used by config system
-    Default  = true,
-    Tooltip  = "Hover tooltip",
-    Callback = function(on) print("Music:", on) end,
+	Name = "Music",
+	Flag = "music",
+	Default = true,
+	Tooltip = "This tooltip shows on hover",
+	Callback = function(on)
+		print("Music:", on)
+	end,
 })
 music:AddKeybind({ Default = Enum.KeyCode.M, Mode = "Toggle", Flag = "musicKey" })
-music:AddColorPicker({ Default = Color3.fromRGB(255, 255, 255), Flag = "musicColor" })
 
-
--- 5. Slider
 General:AddSlider({
-    Name     = "Volume",
-    Flag     = "volume",
-    Min      = 0,
-    Max      = 100,
-    Default  = 60,
-    Step     = 1,
-    Suffix   = "%",
-    Callback = function(v) print("Volume:", v) end,
+	Name = "Volume",
+	Flag = "volume",
+	Min = 0,
+	Max = 100,
+	Default = 60,
+	Step = 1,
+	Suffix = "%",
+	Callback = function(value)
+		print("Volume:", value)
+	end,
 })
 
-
--- 6. Dropdown (single choice)
 General:AddDropdown({
-    Name     = "Quality",
-    Flag     = "quality",
-    Options  = { "Low", "Medium", "High", "Ultra" },
-    Default  = "High",
-    Callback = print,
+	Name = "Quality",
+	Flag = "quality",
+	Options = { "Low", "Medium", "High", "Ultra" },
+	Default = "High",
+	Callback = print,
 })
 
-
--- 7. Dropdown (multi choice)
 General:AddDropdown({
-    Name     = "HUD Elements",
-    Flag     = "hud",
-    Multi    = true,
-    Options  = { "Minimap", "Chat", "Quests", "Inventory" },
-    Default  = { "Minimap", "Chat" },
-    Callback = function(list) print(table.concat(list, ", ")) end,
+	Name = "HUD elements",
+	Flag = "hud",
+	Multi = true,
+	Options = { "Minimap", "Chat", "Quests", "Inventory" },
+	Default = { "Minimap", "Chat" },
+	Callback = function(list)
+		print(table.concat(list, ", "))
+	end,
 })
 
-
--- 8. Textbox
 General:AddTextbox({
-    Name        = "Nickname",
-    Flag        = "nickname",
-    Placeholder = "type here",
-    Callback    = print,      -- fires on focus loss
+	Name = "Menu nickname",
+	Placeholder = "type something",
+	Flag = "nickname",
+	Callback = print,
 })
 
+local Colors = Main:AddSection({ Name = "Colors", Icon = "palette", Side = "Right" })
 
--- 9. Second section in the right column
-local Look = Main:AddSection({ Name = "Colors", Icon = "palette", Side = "Right" })
-
-Look:AddColorPicker({
-    Name     = "Ambient",
-    Flag     = "ambient",
-    Default  = Color3.fromRGB(120, 140, 255),
-    Alpha    = 1,
-    Callback = function(color) game:GetService("Lighting").Ambient = color end,
+Colors:AddColorPicker({
+	Name = "Ambient color",
+	Flag = "ambient",
+	Default = Color3.fromRGB(120, 140, 255),
+	Alpha = 1,
+	Callback = function(color)
+		game:GetService("Lighting").Ambient = color
+	end,
 })
 
+local tint = Colors:AddToggle({ Name = "HUD tint", Flag = "tint" })
+tint:AddColorPicker({ Default = Color3.fromRGB(90, 220, 160), Alpha = 0.6, Flag = "tintColor" })
 
--- 10. Buttons + standalone keybind
 local Actions = Main:AddSection({ Name = "Actions", Icon = "zap", Side = "Right" })
 
 Actions:AddButton({
-    Name     = "Show notification",
-    Icon     = "bell",
-    Callback = function()
-        Lumen:Notify({ Title = "Done", Text = "Everything works!", Type = "Success", Duration = 4 })
-    end,
+	Name = "Show notification",
+	Icon = "bell",
+	Callback = function()
+		Lumen:Notify({ Title = "Done", Text = "Everything works!", Type = "Success", Duration = 4 })
+	end,
 })
 
 Actions:AddKeybind({
-    Name     = "Quick action",
-    Default  = Enum.KeyCode.G,
-    Mode     = "Press",       -- Toggle | Hold | Press
-    Callback = function(state) print("Keybind pressed:", state) end,
+	Name = "Quick action",
+	Default = Enum.KeyCode.G,
+	Mode = "Press",
+	Callback = function()
+		Lumen:Notify({ Title = "Keybind", Text = "The bind was pressed" })
+	end,
 })
 
 Actions:AddDivider()
 Actions:AddParagraph({ Title = "About", Text = "Drag the header to move the window." })
 
-
--- 11. Progress bar + disable/enable pattern
 local Extra = Main:AddSection({ Name = "Extra", Icon = "wrench", Side = "Left", Collapsed = true })
 
-local progress = Extra:AddProgressBar({ Name = "Progress", Max = 100, Default = 25, Suffix = "%" })
+local progress = Extra:AddProgressBar({ Name = "Progress", Default = 25, Suffix = "%" })
+
 Extra:AddButton({
-    Name = "Add 25%",
-    Icon = "plus",
-    Callback = function()
-        progress:Set(progress:Get() >= 100 and 0 or progress:Get() + 25)
-    end,
+	Name = "Add 25%",
+	Icon = "plus",
+	Callback = function()
+		progress:Set(progress:Get() >= 100 and 0 or progress:Get() + 25)
+	end,
 })
 
 local locked = Extra:AddSlider({ Name = "Locked slider", Min = 0, Max = 10, Default = 5 })
 locked:SetEnabled(false)
+
 Extra:AddToggle({
-    Name     = "Unlock slider",
-    Callback = function(on) locked:SetEnabled(on) end,
+	Name = "Unlock the slider",
+	Callback = function(on)
+		locked:SetEnabled(on)
+	end,
 })
 
-
--- 12. Modal dialog
 Extra:AddButton({
-    Name = "Open dialog",
-    Icon = "info",
-    Callback = function()
-        Window:Dialog({
-            Title = "Reset settings?",
-            Text  = "All flagged elements return to their defaults.",
-            Buttons = {
-                { Text = "Cancel" },
-                { Text = "Reset", Primary = true, Callback = function() Lumen:ResetConfig() end },
-            },
-        })
-    end,
+	Name = "Open dialog",
+	Icon = "info",
+	Callback = function()
+		Window:Dialog({
+			Title = "Reset settings?",
+			Text = "Every element with a Flag returns to its default value.",
+			Buttons = {
+				{ Text = "Cancel" },
+				{
+					Text = "Reset",
+					Primary = true,
+					Callback = function()
+						Lumen:ResetConfig()
+					end,
+				},
+			},
+		})
+	end,
 })
 
-
--- 13. Listen to every flag change (useful for save-on-change)
 Lumen:OnFlagChanged(function(flag, value)
-    print("Changed", flag, value)
+	print("Changed:", flag, value)
 end)
 
+---------------------------------------------------------------- "..." menus
+music:AddMenu(function(menu)
+	menu:AddSlider({ Name = "Fade time", Min = 0, Max = 5, Default = 1, Step = 0.5, Suffix = "s", Flag = "fade" })
+	menu:AddDropdown({ Name = "Playlist", Options = { "Calm", "Focus", "Night" }, Default = "Calm", Flag = "playlist" })
+end)
 
--- 14. Built-in settings tab (theme / animation / key / snow / config / unload)
+---------------------------------------------------------------- Code (mini studio)
+local Studio = Window:AddTab({ Name = "Studio", Icon = "code" })
+local Scripts = Studio:AddSection({ Name = "Toggles with code", Icon = "file-code", Side = "Left" })
+
+-- the user can edit this code: "..." > Edit code
+Scripts:AddToggle({
+	Name = "Editable toggle",
+	Flag = "editable",
+	Code = [[
+local enabled = ...
+
+if enabled then
+    print("Toggle is ON")
+else
+    print("Toggle is OFF")
+end
+]],
+	CodeEditable = true, -- the developer decides
+})
+
+-- the user can only read this code: "..." > View code
+Scripts:AddToggle({
+	Name = "Read-only toggle",
+	Code = [[
+local enabled = ...
+local lighting = game:GetService("Lighting")
+lighting.ClockTime = enabled and 0 or 14
+]],
+	CodeEditable = false,
+})
+
+Scripts:AddButton({
+	Name = "Open an empty editor",
+	Icon = "square-terminal",
+	Callback = function()
+		Window:CreateEditor({ Title = "scratch.lua", Code = 'print("Hello from Lumen")' })
+	end,
+})
+
+local Playground = Studio:AddSection({ Name = "Playground", Icon = "terminal", Side = "Right" })
+Playground:AddCodeEditor({
+	Name = "script.lua",
+	Height = 240,
+	Code = [[
+-- press Run
+local total = 0
+for i = 1, 10 do
+    total += i
+end
+print("Total:", total)
+]],
+})
+
+---------------------------------------------------------------- Floating windows
+local Tools
+
+General:AddButton({
+	Name = "Open the tools window",
+	Icon = "external-link",
+	Callback = function()
+		if Tools and not Tools.Destroyed then
+			Tools:Toggle()
+			return
+		end
+		Tools = Window:CreatePanel({
+			Title = "Tools",
+			Icon = "wrench",
+			Size = Vector2.new(320, 300),
+			Pinned = false, -- true keeps it on screen when the menu is hidden
+		})
+		local quick = Tools:AddSection({ Name = "Quick settings", Icon = "zap" })
+		quick:AddToggle({ Name = "Night mode", Flag = "night" })
+		quick:AddSlider({ Name = "Brightness", Min = 0, Max = 10, Default = 2, Flag = "brightness" })
+	end,
+})
+
+---------------------------------------------------------------- Settings (theme, snow, config)
 Window:AddSettingsTab()
 
-
--- 15. Unload hook and welcome toast
 Lumen.OnUnload = function()
-    print("Interface unloaded")
+	print("Interface unloaded")
 end
 
 Lumen:Notify({ Title = "Lumen", Text = "Interface loaded", Type = "Info" })
