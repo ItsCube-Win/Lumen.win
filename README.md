@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="Api/Russian.md"><img alt="Dosc (ENG)" src="https://img.shields.io/badge/Dosc-ENG-red?style=flat-square"></a>
+  <a href="https://github.com/ItsCube-Win/Lumen.win/blob/main/Api/English.md"><img alt="Dosc (ENG)" src="https://img.shields.io/badge/Dosc-ENG-red?style=flat-square"></a>
   <a href="https://github.com/ItsCube-Win/Lumen.win/blob/main/Example.lua"><img alt="Example" src="https://img.shields.io/badge/example.lua-view-lightgrey?style=flat-square"></a>
 </p>
 
