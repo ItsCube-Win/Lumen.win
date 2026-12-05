@@ -5,7 +5,7 @@
 <h1 align="center">Lumen UI</h1>
 
 <p align="center">
-  A fast, animated, and easy-to-skin UI library for Roblox.
+  By ItsCube-Win
 </p>
 
 <p align="center">
