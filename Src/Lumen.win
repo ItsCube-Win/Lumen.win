@@ -1,9 +1,3 @@
---[[
-	Lumen UI — библиотека интерфейса для Roblox (Luau)
-	Только интерфейс: окно, вкладки, секции, элементы, color picker, уведомления, конфиги, снег.
-
-	Иконки: Lucide (ISC) через latte-soft/lucide-roblox (MIT).
-]]
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
