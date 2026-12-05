@@ -118,11 +118,12 @@ The full annotated example (every element type) lives in [`example.lua`](https:/
 
 ## Documentation
 
-Full API reference (Russian):
+Full API reference (Only English):
 
-**→ [Api/Russian.md](Api/Russian.md)**
+**→ [Api/English.md](https://github.com/ItsCube-Win/Lumen.win/blob/main/Api/English.md)**
 
 Every class, method, option, and default value — Window, Tab, Section, all element types, notifications, configs, themes, animations, snow.
+In future i'm change this block ❤
 
 ---
 
