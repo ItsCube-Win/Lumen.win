@@ -1,4 +1,4 @@
-local URL = "https://raw.githubusercontent.com/ItsCube-Win/Assets/refs/heads/main/Library/Lumen.gg"
+local URL = "https://raw.githubusercontent.com/ItsCube-Win/Lumen.win/refs/heads/main/Src/Lumen.win"
 
 local Lumen = loadstring(game:HttpGet(URL))()
 
