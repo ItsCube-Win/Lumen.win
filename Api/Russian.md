@@ -16,7 +16,7 @@
 ## Загрузка
 
 ```lua
-local URL = "https://github.com/ItsCube-Win/Lumen.win/blob/main/Src/Lumen.win"
+local URL = "https://raw.githubusercontent.com/ItsCube-Win/Lumen.win/refs/heads/main/Src/Lumen.win"
 local Lumen = loadstring(game:HttpGet(URL))()
 ```
 
