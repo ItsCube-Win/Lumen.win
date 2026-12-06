@@ -7,6 +7,7 @@ local Lumen = loadstring(game:HttpGet(URL))()
 local Window = Lumen:CreateWindow({
 	Title = "Lumen",
 	SubTitle = "demo",
+	Hub = "Lumen Demo", -- configs live in workspace/Lumen.win/Lumen Demo/
 	Icon = "sparkles",
 	Size = Vector2.new(633, 766), -- default size
 	Resizable = true, -- drag the right corners
@@ -15,8 +16,22 @@ local Window = Lumen:CreateWindow({
 	Footer = "RightShift to hide the menu",
 	Theme = "Graphite", -- Graphite, Nord, Slate, Sage, Sand, Rose, Mono, Sakura, Ocean, Mint, Amber
 	Animation = "Unfold", -- Unfold, Slide, Zoom
+	TabAlignment = "Center", -- Left, Center, Right, Fill
 	Backdrop = true, -- dim the background
 	Blur = true, -- blur the background
+	AutoLoad = true, -- load the config selected in Settings > Configs
+	-- Config = "legit", -- or force one config by name
+	-- AutoSave = true, -- save changes to the current config automatically
+	OpenButton = {
+		Position = "TopRight", -- Top, TopLeft, TopRight, Left, Right, Bottom, BottomLeft, BottomRight, UDim2 or Vector2
+		Shape = "Pill", -- Circle, Pill, Rounded, Square
+		Icon = "sparkles", -- or Image = assetId / URL
+		Text = "{fps} FPS", -- templates: {fps} {ping} {time} {date} {memory} {players} {name} {executor}
+		Info = { "Ping: {ping} ms", "Time: {time}", "Executor: {executor}" },
+		InfoMode = "Hover", -- Hover, Always, Never
+		ShowWhen = "Hidden", -- Hidden (menu closed), Always, Never
+		Draggable = true,
+	},
 	Snow = {
 		Style = "Gradient", -- Gradient, Square, Custom (use Image = assetId)
 		Count = 80,
@@ -248,7 +263,52 @@ General:AddButton({
 	end,
 })
 
----------------------------------------------------------------- Settings (theme, snow, config)
+---------------------------------------------------------------- Widgets (stay on screen when the menu is closed)
+local Stats = Window:CreateWidget({
+	Title = "Stats",
+	Icon = "monitor",
+	Position = Vector2.new(16, 16), -- pixels
+	Size = Vector2.new(220, 120),
+	AutoSize = true, -- the height follows the content
+})
+local StatsBlock = Stats:AddSection({ Name = "Live", Header = false })
+StatsBlock:AddStat({ Text = "{fps} FPS   {ping} ms" })
+StatsBlock:AddStat({ Text = "{name} on {executor}" })
+Lumen:RegisterStat("coins", function()
+	return 1234 -- anything you like: {coins}
+end)
+StatsBlock:AddStat({ Text = "Coins: {coins}", Interval = 1 })
+
+local Picture = Window:CreateWidget({ Title = "Picture", Icon = "camera", Position = Vector2.new(16, 190), Size = Vector2.new(220, 200) })
+Picture:AddSection({ Name = "Image", Header = false }):AddImage({
+	Image = 8119252523, -- asset id; a https:// link also works when the executor has writefile and getcustomasset
+	Height = 120,
+	Caption = "Any picture",
+})
+
+-- a list of every keybind that was created; "-" collapses it without moving it
+local Binds = Window:CreateKeybindList({ Title = "Keybinds", Position = Vector2.new(16, 420), OnlyActive = false })
+
+Actions:AddButton({
+	Name = "Show / hide keybinds",
+	Icon = "keyboard",
+	Callback = function()
+		Binds:Toggle()
+	end,
+})
+
+---------------------------------------------------------------- Open button
+Extra:AddButton({
+	Name = "Open button: circle",
+	Callback = function()
+		-- change it any time; Set merges with the current look
+		Window:SetOpenButton({ Shape = "Circle", Text = "", Position = "Bottom", InfoMode = "Always", Info = function()
+			return "FPS: " .. Lumen:GetStat("fps")
+		end })
+	end,
+})
+
+---------------------------------------------------------------- Settings (theme, windows, snow, configs)
 Window:AddSettingsTab()
 
 Lumen.OnUnload = function()
