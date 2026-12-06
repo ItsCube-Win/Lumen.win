@@ -93,7 +93,7 @@ local ICONS = {
 
 local Library = {
 	Flags = {},
-	Version = "3.0.0",
+	Version = "4.0.0",
 	Theme = {
 		Accent = Color3.fromRGB(139, 152, 184),
 		Background = Color3.fromRGB(19, 20, 23),
@@ -110,6 +110,9 @@ local Library = {
 	_keybinds = {},
 	_flagListeners = {},
 	_layoutListeners = {},
+	_pending = {},
+	_memory = {},
+	AutoSave = false,
 	_popups = {},
 }
 
@@ -544,8 +547,8 @@ local function popupFrame()
 		ClipsDescendants = true,
 		Visible = false,
 		ZIndex = 2,
-	}, { corner(8), stroke("Stroke") })
-	paint(frame, "BackgroundColor3", "Surface")
+	}, { corner(8), stroke("Accent", 0.55) })
+	paint(frame, "BackgroundColor3", "Background")
 	return frame
 end
 
@@ -634,7 +637,7 @@ function Element:IsEnabled()
 	return self.Enabled
 end
 
-local PASSIVE = { Label = true, Paragraph = true, Progress = true }
+local PASSIVE = { Label = true, Paragraph = true, Progress = true, Stat = true, Image = true }
 
 function Element:SetEnabled(enabled)
 	if PASSIVE[self.Type] then
@@ -724,9 +727,18 @@ end
 local function register(element)
 	element.Default = copyValue(element.Value)
 	element.DefaultAlpha = element.Alpha
-	if element.Flag then
-		Library._elements[element.Flag] = element
-		Library.Flags[element.Flag] = element.Value
+	local flag = element.Flag
+	if flag then
+		Library._elements[flag] = element
+		Library.Flags[flag] = element.Value
+		-- a config loaded earlier may hold a value for this element
+		local pending = Library._pending[flag]
+		if pending ~= nil then
+			Library._pending[flag] = nil
+			task.defer(function()
+				Library:_applyFlag(element, pending)
+			end)
+		end
 	end
 end
 
@@ -734,6 +746,7 @@ local function store(element)
 	local flag = element.Flag
 	if flag and Library._elements[flag] == element then
 		Library.Flags[flag] = element.Value
+		Library:_dirty()
 		for _, fn in ipairs(Library._flagListeners) do
 			safeCall(fn, flag, element.Value)
 		end
@@ -1027,6 +1040,7 @@ local function buildKeybind(anchorParent, options)
 	element.Value = options.Default
 	element.Mode = options.Mode or "Toggle" -- "Toggle" | "Hold" | "Press"
 	element.State = false
+	element.ShowInList = options.ShowInList
 	element.Changed = options.OnChanged
 
 	function element:Set(key, silent)
@@ -1886,7 +1900,7 @@ end
 ---------------------------------------------------------------- tabs
 
 -- defined further below
-local createDots, createMenu, makeSectionDraggable
+local createDots, createMenu, makeSectionDraggable, createOpenButton
 
 local Tab = {}
 Tab.__index = Tab
@@ -1897,7 +1911,7 @@ function Tab:AddSection(options)
 	local side = (not host.Single and options.Side == "Right") and "Right" or "Left"
 	local column = side == "Right" and host.Right or host.Left
 	local card = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.new(1, -6, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = column,
 	}, { corner(8), stroke("Stroke"), padding(10, 12, 12, 12), listLayout(9) })
@@ -2021,6 +2035,15 @@ function Tab:AddSection(options)
 		end
 	end
 	makeSectionDraggable(section, header)
+	if options.Header == false then
+		header.Visible = false
+	end
+	local saved = window._savedLayout and window._savedLayout[section.Key]
+	if saved then
+		task.defer(function()
+			Library:SetLayout({ [section.Key] = saved })
+		end)
+	end
 	return section
 end
 
@@ -2059,6 +2082,7 @@ end
 function Tab:SetVisible(visible)
 	local window = Library.Window
 	self.Button.Visible = visible
+	window:_layoutTabs()
 	if not visible and window.Current == self then
 		for _, other in ipairs(window.Tabs) do
 			if other.Button.Visible then
@@ -2272,6 +2296,7 @@ function Window:SelectTab(tab)
 	hideTooltip()
 	local previous = self.Current
 	self.Current = tab
+	Library:_dirty()
 	if previous then
 		previous.Page.Visible = false
 		previous:_render()
@@ -2348,7 +2373,7 @@ function Window:AddTab(options)
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 			ScrollBarThickness = 2,
 			Parent = page,
-		}, { padding(1, 4, 8, 1), listLayout(8) })
+		}, { padding(1, 0, 8, 1), listLayout(8) })
 		paint(scroller, "ScrollBarImageColor3", "Accent")
 		return scroller
 	end
@@ -2363,6 +2388,7 @@ function Window:AddTab(options)
 		Ordered = { Left = {}, Right = {} },
 		Id = "tab:" .. tostring(options.Name),
 		_title = title,
+		_content = content,
 	}, Tab)
 
 	function tab:_render()
@@ -2391,6 +2417,7 @@ function Window:AddTab(options)
 	if not self.Current then
 		self:SelectTab(tab)
 	end
+	self:_layoutTabs()
 	return tab
 end
 
@@ -2464,15 +2491,14 @@ function Window:_animate(open, done)
 		body.Position = UDim2.fromScale(0.5, 0)
 		beam.Visible = false
 		if open then
+			self.OpenButton:_refresh()
 			veil.Visible = false
 			main.Position = self._position
 			main.Size = UDim2.fromOffset(width, self.Minimized and 46 or self.Size.Y)
 			self:_moveIndicator(false)
 		else
 			main.Visible = false
-			if not self._unloading then
-				self:_showOpenButton()
-			end
+			self.OpenButton:_refresh()
 			safeCall(done)
 		end
 	end
@@ -2483,7 +2509,6 @@ function Window:_animate(open, done)
 
 	if open then
 		main.Visible = true
-		self._openButton.Visible = false
 		veil.BackgroundTransparency = 0
 		if self.Animation == "Unfold" then
 			self._scale.Scale = scale
@@ -2539,14 +2564,6 @@ function Window:_animate(open, done)
 	end
 end
 
-function Window:_showOpenButton()
-	self._openButton.Visible = true
-	self._openScale.Scale = 0
-	self._openButton.Rotation = -90
-	tween(self._openScale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
-	tween(self._openButton, 0.4, { Rotation = 0 })
-end
-
 function Window:SetOpen(open, done)
 	if self.Open == open or (open and self._unloading) then
 		return
@@ -2561,6 +2578,7 @@ function Window:SetOpen(open, done)
 		drag.finish()
 	end
 	self:_animate(open, done)
+	self.OpenButton:_refresh()
 	for _, panel in ipairs(self._panels) do
 		panel:_refresh()
 	end
@@ -2608,6 +2626,8 @@ function Window:_resize(width, height, from, anchorX, anchorY, time)
 	)
 	self.Size = Vector2.new(width, height)
 	self._body.Size = UDim2.fromOffset(width, height)
+	self:_layoutTabs()
+	Library:_dirty()
 	if not self._animating then
 		local shown = self.Minimized and 46 or height
 		tween(self._main, time, { Position = self._position, Size = UDim2.fromOffset(width, shown) })
@@ -2734,6 +2754,7 @@ function Window:SetMinimized(minimized)
 	closePopup()
 	self.Minimized = minimized
 	self:_updateGrips()
+	Library:_dirty()
 	tween(self._main, 0.35, { Size = UDim2.fromOffset(self.Size.X, minimized and 46 or self.Size.Y) })
 end
 
@@ -2889,63 +2910,7 @@ function Window:Dialog(options)
 end
 
 -- ready-made settings tab: theme, menu key, snow, config, unload
-function Window:AddSettingsTab()
-	local tab = self:AddTab({ Name = "Settings", Icon = "settings" })
-	local look = tab:AddSection({ Name = "Appearance", Icon = "palette", Side = "Left" })
-	-- built-in themes first (calm ones on top), then custom ones
-	local themeNames = table.clone(THEME_ORDER)
-	local custom = {}
-	for name in pairs(Library.Themes) do
-		if not table.find(THEME_ORDER, name) then
-			table.insert(custom, name)
-		end
-	end
-	table.sort(custom)
-	for _, name in ipairs(custom) do
-		table.insert(themeNames, name)
-	end
-	local accent
-	look:AddDropdown({
-		Name = "Theme",
-		Flag = "_theme",
-		Options = themeNames,
-		Default = self._themeName,
-		Callback = function(name)
-			if name then
-				accent:Set(Library.Themes[name].Accent, 1, true)
-				Library:SetThemePreset(name)
-			end
-		end,
-	})
-	accent = look:AddColorPicker({
-		Name = "Accent color",
-		Flag = "_accent",
-		Default = Library.Theme.Accent,
-		Callback = function(color)
-			Library:SetAccent(color)
-		end,
-	})
-	look:AddDropdown({
-		Name = "Menu animation",
-		Flag = "_animation",
-		Options = ANIMATIONS,
-		Default = self.Animation,
-		Callback = function(name)
-			if name then
-				self:SetAnimation(name)
-			end
-		end,
-	})
-	look:AddKeybind({
-		Name = "Open / close menu",
-		Flag = "_menuKey",
-		Default = self.ToggleKey,
-		Mode = "Press",
-		OnChanged = function(key)
-			self.ToggleKey = key
-		end,
-	})
-
+function Window:_addSnowSettings(tab)
 	local snow = self:GetSnowOptions()
 	local winter = tab:AddSection({ Name = "Snow", Icon = "sparkles", Side = "Right" })
 	winter:AddToggle({
@@ -3027,64 +2992,6 @@ function Window:AddSettingsTab()
 			self:SetSnowOptions({ Color = color, Opacity = alpha })
 		end,
 	})
-
-	local config = tab:AddSection({ Name = "Config", Icon = "save", Side = "Left" })
-	local box = config:AddTextbox({ Name = "JSON", Placeholder = "paste config here" })
-	config:AddButton({
-		Name = "Export",
-		Icon = "upload",
-		Callback = function()
-			box:Set(Library:GetConfig(), true)
-			Library:Notify({ Title = "Config", Text = "Copy the text from the JSON field", Type = "Info" })
-		end,
-	})
-	config:AddButton({
-		Name = "Import",
-		Icon = "download",
-		Callback = function()
-			local ok = Library:LoadConfig(box.Value)
-			Library:Notify({
-				Title = "Config",
-				Text = ok and "Settings applied" or "Could not read the JSON",
-				Type = ok and "Success" or "Error",
-			})
-		end,
-	})
-	config:AddButton({
-		Name = "Reset settings",
-		Icon = "refresh-cw",
-		Callback = function()
-			Library:ResetConfig()
-		end,
-	})
-	config:AddButton({
-		Name = "Reset block layout",
-		Icon = "layout-grid",
-		Callback = function()
-			Library:ResetLayout()
-		end,
-	})
-	config:AddButton({
-		Name = "Unload interface",
-		Icon = "power",
-		Callback = function()
-			self:Dialog({
-				Title = "Unload interface?",
-				Text = "The menu will close and be removed completely.",
-				Buttons = {
-					{ Text = "Cancel" },
-					{
-						Text = "Unload",
-						Primary = true,
-						Callback = function()
-							Library:Unload()
-						end,
-					},
-				},
-			})
-		end,
-	})
-	return tab
 end
 
 ---------------------------------------------------------------- "..." menus
@@ -3125,14 +3032,14 @@ function createMenu(dots)
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ScrollBarThickness = 2,
 		Parent = frame,
-	}, { padding(10, 11) })
+	})
 	local layout = listLayout(9)
 	local container = create("Frame", {
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Parent = scroller,
-	}, { layout })
+	}, { padding(10, 12), layout })
 	local menu = setmetatable({
 		Name = "Menu",
 		Container = container,
@@ -3588,10 +3495,11 @@ local function buildEditor(parent, options)
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 3,
 		Parent = root,
-	}, { corner(6), stroke("Stroke"), padding(5, 8) })
+	}, { corner(6), stroke("Stroke") })
 	paint(console, "BackgroundColor3", "Background")
 	local output = label({
-		Size = UDim2.new(1, 0, 0, 0),
+		Position = UDim2.fromOffset(8, 5),
+		Size = UDim2.new(1, -16, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Font = Enum.Font.Code,
 		TextSize = 12,
@@ -3841,11 +3749,97 @@ function Section:AddCodeEditor(options)
 	return element
 end
 
+---------------------------------------------------------------- live text and images
+
+-- options: Name?, Text ("{fps} FPS"), Interval
+function Section:AddStat(options)
+	local row = makeRow(self.Container, 18)
+	local title
+	if options.Name then
+		title = label({ Size = UDim2.new(0.55, 0, 1, 0), Text = options.Name, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row })
+	end
+	local value = label({
+		Position = UDim2.fromScale(options.Name and 0.45 or 0, 0),
+		Size = UDim2.fromScale(options.Name and 0.55 or 1, 1),
+		TextSize = 12,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = options.Name and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left,
+		Parent = row,
+	}, options.Name and "SubText" or "Text")
+	local element = newElement("Stat", options, row)
+	element._title = title
+	element.Value = options.Text or ""
+
+	local function update()
+		value.Text = Library:Format(element.Value)
+	end
+
+	function element:Set(template)
+		self.Value = tostring(template)
+		update()
+	end
+
+	function element:GetText()
+		return value.Text
+	end
+
+	update()
+	Library:_addTicker(options.Interval or 0.5, update, row)
+	attachTooltip(row, element)
+	register(element)
+	return element
+end
+
+-- options: Name?, Image (asset id, rbxassetid://, or an https link on executors), Height, Fit, Caption
+function Section:AddImage(options)
+	local height = options.Height or 140
+	local captionHeight = options.Caption and 18 or 0
+	local row = makeRow(self.Container, height + captionHeight)
+	local picture = create("ImageLabel", {
+		Size = UDim2.new(1, 0, 0, height),
+		ScaleType = options.Fit == "Crop" and Enum.ScaleType.Crop or Enum.ScaleType.Fit,
+		Parent = row,
+	}, { corner(6) })
+	paint(picture, "BackgroundColor3", "Element")
+	local caption
+	if options.Caption then
+		caption = label({
+			Position = UDim2.fromOffset(0, height + 2),
+			Size = UDim2.new(1, 0, 0, 16),
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Text = options.Caption,
+			Parent = row,
+		}, "SubText")
+	end
+	local element = newElement("Image", options, row)
+	element._title = caption
+
+	function element:Set(source)
+		self.Value = source
+		task.spawn(function()
+			local image, err = Library:ResolveImage(source)
+			if self.Value ~= source then
+				return
+			end
+			picture.Image = image or ""
+			if not image and source then
+				warn("[Lumen] image: " .. tostring(err))
+			end
+		end)
+	end
+
+	element:Set(options.Image)
+	attachTooltip(row, element)
+	register(element)
+	return element
+end
+
 ---------------------------------------------------------------- every Add* method: menu, code, bookkeeping
 
 for _, name in ipairs({
 	"AddToggle", "AddSlider", "AddDropdown", "AddTextbox", "AddButton", "AddColorPicker",
-	"AddKeybind", "AddProgressBar", "AddLabel", "AddParagraph", "AddCodeEditor",
+	"AddKeybind", "AddProgressBar", "AddLabel", "AddParagraph", "AddCodeEditor", "AddStat", "AddImage",
 }) do
 	local original = Section[name]
 	Section[name] = function(self, options, ...)
@@ -3916,6 +3910,7 @@ local function cleanupHost(host)
 end
 
 local function layoutChanged()
+	Library:_dirty()
 	for _, fn in ipairs(Library._layoutListeners) do
 		safeCall(fn)
 	end
@@ -4044,7 +4039,7 @@ local function beginSectionDrag(section, point)
 	local host, side, index = section:GetPosition()
 	local placeholder = create("Frame", {
 		Name = "Placeholder",
-		Size = UDim2.new(1, 0, 0, height),
+		Size = UDim2.new(1, -6, 0, height),
 		BackgroundTransparency = 0.88,
 	}, { corner(8), stroke("Accent", 0.3) })
 	paint(placeholder, "BackgroundColor3", "Accent")
@@ -4095,7 +4090,7 @@ local function beginSectionDrag(section, point)
 		self.scale:Destroy()
 		card.ZIndex = 1
 		card.Position = UDim2.new()
-		card.Size = UDim2.new(1, 0, 0, 0)
+		card.Size = UDim2.new(1, -6, 0, 0)
 		card.BackgroundTransparency = 0
 		placeSection(section, target.host, target.side, target.index)
 		-- small "landing" bounce
@@ -4288,7 +4283,7 @@ function Panel:_refresh()
 	self._token += 1
 	local token = self._token
 	local scale = Library.Window._baseScale
-	local width, height = self.Size.X, self.Size.Y
+	local width, height = self.Size.X, self.Minimized and 38 or self.Size.Y
 	local frame, veil = self.Frame, self._veil
 	veil.Visible = true
 	if wanted then
@@ -4302,7 +4297,7 @@ function Panel:_refresh()
 		task.delay(0.46, function()
 			if token == self._token then
 				veil.Visible = false
-				frame.Size = UDim2.fromOffset(self.Size.X, self.Size.Y)
+				frame.Size = UDim2.fromOffset(self.Size.X, self.Minimized and 38 or self.Size.Y)
 			end
 		end)
 	else
@@ -4324,6 +4319,28 @@ function Panel:SetOpen(open)
 	closePopup()
 	self.Open = open == true
 	self:_refresh()
+	Library:_dirty()
+end
+
+-- collapses to the header; the top edge stays where it is
+function Panel:SetMinimized(minimized)
+	minimized = minimized == true
+	if self.Destroyed or self.Minimized == minimized then
+		return
+	end
+	closePopup()
+	self.Minimized = minimized
+	for _, grip in ipairs(self._grips) do
+		grip.Visible = not minimized
+	end
+	if self._shown then
+		tween(self.Frame, 0.3, { Size = UDim2.fromOffset(self.Size.X, minimized and 38 or self.Size.Y) })
+	end
+	Library:_dirty()
+end
+
+function Panel:IsMinimized()
+	return self.Minimized
 end
 
 function Panel:Toggle()
@@ -4337,10 +4354,13 @@ end
 -- a pinned window stays on screen while the main menu is hidden
 function Panel:SetPinned(pinned)
 	self.Pinned = pinned == true
+	Library:_dirty()
+	if self._pinIcon then
 	tween(self._pinIcon, 0.25, {
 		ImageColor3 = self.Pinned and Library.Theme.Accent or Library.Theme.SubText,
 		Rotation = self.Pinned and 0 or 45,
 	})
+	end
 	self:_refresh()
 end
 
@@ -4372,7 +4392,7 @@ function Panel:SetSize(size, time)
 	local height = math.floor(math.max(size.Y, self.MinSize.Y) + 0.5)
 	self.Size = Vector2.new(width, height)
 	if self._shown then
-		tween(self.Frame, time or 0.3, { Size = UDim2.fromOffset(width, height) })
+		tween(self.Frame, time or 0.3, { Size = UDim2.fromOffset(width, self.Minimized and 38 or height) })
 	end
 end
 
@@ -4449,6 +4469,7 @@ function Panel:_addGrip(vertical)
 		ZIndex = 8,
 		Parent = self.Frame,
 	})
+	table.insert(self._grips, grip)
 	for _, size in ipairs({ Vector2.new(9, 2), Vector2.new(2, 9) }) do
 		local line = create("Frame", {
 			AnchorPoint = Vector2.new(1, top and 0 or 1),
@@ -4510,10 +4531,13 @@ function Window:CreatePanel(options)
 		MinSize = Vector2.new(math.min(minSize.X, size.X), math.min(minSize.Y, size.Y)),
 		Open = options.Open ~= false,
 		Pinned = options.Pinned == true,
+		Minimized = false,
+		Temporary = options.Temporary == true,
 		Single = columns ~= 2,
 		Sections = {},
 		Ordered = { Left = {}, Right = {} },
 		_popout = options._popout,
+		_grips = {},
 		_token = 0,
 		_shown = false,
 	}, Panel)
@@ -4576,9 +4600,15 @@ function Window:CreatePanel(options)
 		connect(button.Activated, onClick)
 		return button, image
 	end
-	local closable = options.Closable ~= false
-	if closable then
-		headerButton("x", -16, function()
+	-- header buttons, right to left
+	local offset = -16
+	local function nextOffset()
+		local current = offset
+		offset -= 26
+		return current
+	end
+	if options.Closable ~= false then
+		headerButton("x", nextOffset(), function()
 			if panel._popout then
 				panel:Destroy() -- the sections return to their tab
 				layoutChanged()
@@ -4587,14 +4617,22 @@ function Window:CreatePanel(options)
 			end
 		end)
 	end
-	local _, pinIcon = headerButton("pin", closable and -42 or -16, function()
-		panel:SetPinned(not panel.Pinned)
-	end)
-	panel._pinIcon = pinIcon
-	themed(pinIcon, function(theme)
-		pinIcon.ImageColor3 = panel.Pinned and theme.Accent or theme.SubText
-		pinIcon.Rotation = panel.Pinned and 0 or 45
-	end)
+	if options.Minimizable ~= false then
+		headerButton("minus", nextOffset(), function()
+			panel:SetMinimized(not panel.Minimized)
+		end)
+	end
+	if options.PinButton ~= false then
+		local _, pinIcon = headerButton("pin", nextOffset(), function()
+			panel:SetPinned(not panel.Pinned)
+		end)
+		panel._pinIcon = pinIcon
+		themed(pinIcon, function(theme)
+			pinIcon.ImageColor3 = panel.Pinned and theme.Accent or theme.SubText
+			pinIcon.Rotation = panel.Pinned and 0 or 45
+		end)
+	end
+	panel._titleLabel.Size = UDim2.new(1, offset - 40, 1, 0)
 
 	local line = create("Frame", { Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 0, 1), Parent = frame })
 	paint(line, "BackgroundColor3", "Stroke")
@@ -4618,7 +4656,7 @@ function Window:CreatePanel(options)
 				ScrollingDirection = Enum.ScrollingDirection.Y,
 				ScrollBarThickness = 2,
 				Parent = content,
-			}, { padding(1, 4, 6, 1), listLayout(8) })
+			}, { padding(1, 0, 6, 1), listLayout(8) })
 			paint(scroller, "ScrollBarImageColor3", "Accent")
 			return scroller
 		end
@@ -4648,12 +4686,32 @@ function Window:CreatePanel(options)
 		layoutChanged()
 	end)
 
-	if options.Resizable ~= false then
+	if options.Resizable ~= false and not options.AutoSize then
 		panel:_addGrip(1)
 	end
 
 	table.insert(self._panels, panel)
 	panel:Focus()
+
+	-- height follows the content
+	if options.AutoSize and panel.Left then
+		local layout = panel.Left:FindFirstChildOfClass("UIListLayout")
+		local function fitContent()
+			local content = layout.AbsoluteContentSize.Y / self._baseScale
+			if content > 0 then
+				panel.MinSize = Vector2.new(panel.MinSize.X, 60)
+				panel:SetSize(Vector2.new(panel.Size.X, math.min(520, content + 64)), 0.15)
+			end
+		end
+		connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), fitContent)
+		fitContent()
+	end
+
+	local saved = self._pendingPanels[panel.Id]
+	if saved then
+		self._pendingPanels[panel.Id] = nil
+		Library:_applyPanelState(panel, saved)
+	end
 	panel:_refresh()
 	return panel
 end
@@ -4679,11 +4737,1467 @@ function Window:CreateEditor(options)
 		MinSize = Vector2.new(360, 240),
 		Position = options.Position,
 		Pinned = options.Pinned,
+		Temporary = true,
 		Columns = 0,
 	})
 	local widget = buildEditor(panel.Content, options)
 	widget.Panel = panel
 	return widget
+end
+
+---------------------------------------------------------------- executor environment
+
+-- Executor functions (sUNC names). Looked up on every call, so the library
+-- also works where they do not exist (for example in Roblox Studio).
+local Env = {}
+
+function Env.hasFiles()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+		and type(isfolder) == "function" and type(makefolder) == "function"
+end
+
+function Env.name()
+	if type(identifyexecutor) == "function" then
+		local ok, name, version = pcall(identifyexecutor)
+		if ok and name then
+			return version and (tostring(name) .. " " .. tostring(version)) or tostring(name)
+		end
+	end
+	return "Unknown"
+end
+
+function Library:GetExecutor()
+	return {
+		Name = Env.name(),
+		FileSystem = Env.hasFiles(),
+		Clipboard = type(setclipboard) == "function",
+		CustomAsset = type(getcustomasset) == "function",
+	}
+end
+
+function Library:SetClipboard(text)
+	if type(setclipboard) ~= "function" then
+		return false
+	end
+	return (pcall(setclipboard, text))
+end
+
+---------------------------------------------------------------- stats
+
+Library._customStats = {}
+Library._fps = 60
+
+local function playerValue(field)
+	local player = Players.LocalPlayer
+	return player and player[field] or "?"
+end
+
+local STATS = {
+	fps = function()
+		return Library._fps
+	end,
+	ping = function()
+		return math.floor(Players.LocalPlayer:GetNetworkPing() * 1000 + 0.5)
+	end,
+	time = function()
+		return os.date("%H:%M:%S")
+	end,
+	date = function()
+		return os.date("%d.%m.%Y")
+	end,
+	memory = function()
+		return math.floor(game:GetService("Stats"):GetTotalMemoryUsageMb() + 0.5)
+	end,
+	players = function()
+		return #Players:GetPlayers()
+	end,
+	name = function()
+		return playerValue("Name")
+	end,
+	displayname = function()
+		return playerValue("DisplayName")
+	end,
+	placeid = function()
+		return game.PlaceId
+	end,
+	uptime = function()
+		local seconds = math.floor(os.clock() - (Library._startedAt or os.clock()))
+		return string.format("%02d:%02d", seconds // 60, seconds % 60)
+	end,
+	executor = function()
+		return Env.name()
+	end,
+}
+
+-- Lumen:RegisterStat("coins", function() return 100 end)  ->  "{coins}"
+function Library:RegisterStat(name, fn)
+	self._customStats[string.lower(name)] = fn
+end
+
+function Library:GetStat(name)
+	local fn = self._customStats[string.lower(name)] or STATS[string.lower(name)]
+	if not fn then
+		return nil
+	end
+	local ok, value = pcall(fn)
+	return ok and value or "?"
+end
+
+function Library:Format(template)
+	return (string.gsub(tostring(template), "{(%w+)}", function(name)
+		local value = self:GetStat(name)
+		return value ~= nil and tostring(value) or nil
+	end))
+end
+
+-- fn runs every "interval" seconds while "owner" exists
+function Library:_addTicker(interval, fn, owner)
+	local window = self.Window
+	local ticker = { interval = interval, passed = 0, fn = fn }
+	table.insert(window._tickers, ticker)
+	local function remove()
+		local index = table.find(window._tickers, ticker)
+		if index then
+			table.remove(window._tickers, index)
+		end
+	end
+	if owner then
+		owner.Destroying:Connect(remove)
+	end
+	return remove
+end
+
+function Library:_tick(delta)
+	local window = self.Window
+	if not window then
+		return
+	end
+	self._frames = (self._frames or 0) + 1
+	self._frameTime = (self._frameTime or 0) + delta
+	if self._frameTime >= 0.5 then
+		self._fps = math.floor(self._frames / self._frameTime + 0.5)
+		self._frames, self._frameTime = 0, 0
+	end
+	for _, ticker in ipairs(table.clone(window._tickers)) do
+		ticker.passed += delta
+		if ticker.passed >= ticker.interval then
+			ticker.passed = 0
+			local ok, err = pcall(ticker.fn)
+			if not ok then
+				warn("[Lumen] update error: " .. tostring(err))
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------- files and images
+
+local ROOT_FOLDER = "Lumen.win"
+
+local function cleanName(name, fallback)
+	local result = string.gsub(tostring(name or ""), "[^%w _%-%.]", "")
+	result = string.gsub(result, "^[%. ]+", "")
+	result = string.gsub(result, "[%. ]+$", "")
+	result = string.sub(result, 1, 48)
+	return result ~= "" and result or fallback
+end
+
+local function hubFolder()
+	local window = Library.Window
+	return ROOT_FOLDER .. "/" .. (window and window.Hub or "Lumen")
+end
+
+local function ensureFolder(path)
+	local current
+	for part in string.gmatch(path, "[^/]+") do
+		current = current and (current .. "/" .. part) or part
+		if not isfolder(current) then
+			makefolder(current)
+		end
+	end
+end
+
+local function textHash(text)
+	local hash = 5381
+	for index = 1, #text do
+		hash = (hash * 33 + string.byte(text, index)) % 4294967296
+	end
+	return string.format("%08x", hash)
+end
+
+-- returns something that can be assigned to ImageLabel.Image, or nil and a reason
+function Library:ResolveImage(source)
+	if source == nil or source == "" then
+		return nil, "no image"
+	end
+	local text = tostring(source)
+	if string.match(text, "^%d+$") then
+		return "rbxthumb://type=Asset&id=" .. text .. "&w=420&h=420"
+	end
+	if string.match(text, "^https?://") then
+		if not (Env.hasFiles() and type(getcustomasset) == "function") then
+			return nil, "web images need writefile and getcustomasset"
+		end
+		local ok, result = pcall(function()
+			local extension = string.match(string.lower(text), "%.(jpe?g)") or "png"
+			local folder = hubFolder() .. "/assets"
+			ensureFolder(folder)
+			local path = folder .. "/" .. textHash(text) .. "." .. extension
+			if not isfile(path) then
+				writefile(path, game:HttpGet(text))
+			end
+			return getcustomasset(path)
+		end)
+		if ok then
+			return result
+		end
+		return nil, tostring(result)
+	end
+	local image = normalizeImage(text)
+	return image, image == nil and "unknown image format" or nil
+end
+
+---------------------------------------------------------------- tab alignment
+
+local TAB_ALIGNMENTS = { "Left", "Center", "Right", "Fill" }
+
+function Window:_layoutTabs()
+	local alignment = self.TabAlignment
+	local available = self.Size.X - 16
+	local visible = {}
+	for _, tab in ipairs(self.Tabs) do
+		if tab.Button.Visible then
+			table.insert(visible, tab)
+		end
+	end
+	local fill = alignment == "Fill" and #visible > 0
+	local share = fill and math.floor((available - 2 * (#visible - 1)) / #visible) or 0
+	for _, tab in ipairs(self.Tabs) do
+		tab.Button.AutomaticSize = fill and Enum.AutomaticSize.None or Enum.AutomaticSize.X
+		tab.Button.Size = UDim2.new(0, share, 1, 0)
+		tab._content.AutomaticSize = fill and Enum.AutomaticSize.None or Enum.AutomaticSize.X
+		tab._content.Size = UDim2.new(fill and 1 or 0, 0, 1, 0)
+	end
+	local offset = 0
+	if alignment == "Center" or alignment == "Right" then
+		local width = self._tabList.AbsoluteSize.X / self._scale.Scale
+		local free = math.max(0, available - width)
+		offset = alignment == "Center" and math.floor(free / 2) or math.floor(free)
+	end
+	self._tabList.Position = UDim2.fromOffset(offset, 0)
+	task.defer(function()
+		if Library.Window == self then
+			self:_moveIndicator(false)
+		end
+	end)
+end
+
+function Window:SetTabAlignment(alignment)
+	assert(table.find(TAB_ALIGNMENTS, alignment), "SetTabAlignment: Left, Center, Right or Fill")
+	self.TabAlignment = alignment
+	self:_layoutTabs()
+	Library:_dirty()
+end
+
+---------------------------------------------------------------- the open button
+
+local BUTTON_PRESETS = {
+	Top = { Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 64) },
+	TopLeft = { Vector2.new(0, 0), UDim2.new(0, 14, 0, 70) },
+	TopRight = { Vector2.new(1, 0), UDim2.new(1, -14, 0, 64) },
+	Left = { Vector2.new(0, 0.5), UDim2.new(0, 14, 0.5, 0) },
+	Right = { Vector2.new(1, 0.5), UDim2.new(1, -14, 0.5, 0) },
+	Bottom = { Vector2.new(0.5, 1), UDim2.new(0.5, 0, 1, -20) },
+	BottomLeft = { Vector2.new(0, 1), UDim2.new(0, 14, 1, -20) },
+	BottomRight = { Vector2.new(1, 1), UDim2.new(1, -14, 1, -20) },
+}
+local PRESET_NAMES = { "Top", "TopLeft", "TopRight", "Left", "Right", "Bottom", "BottomLeft", "BottomRight" }
+
+local OpenButton = {}
+OpenButton.__index = OpenButton
+
+function createOpenButton(window, options)
+	local self = setmetatable({
+		Window = window,
+		Options = {
+			Position = "Top",
+			Shape = "Circle", -- Circle, Pill, Rounded, Square
+			Size = 44,
+			Icon = window.Icon,
+			Image = nil,
+			Text = "",
+			Info = nil, -- { "FPS: {fps}" } or function() return "..." end
+			InfoMode = "Hover", -- Hover, Always, Never
+			ShowWhen = "Hidden", -- Hidden, Always, Never
+			Draggable = true,
+			Transparency = 0,
+		},
+		_hovered = false,
+		_shown = false,
+	}, OpenButton)
+
+	local frame = create("TextButton", {
+		Name = "OpenButton",
+		Visible = false,
+		ZIndex = 150,
+		Parent = window.Gui,
+	})
+	self.Frame = frame
+	self._corner = corner(22)
+	self._corner.Parent = frame
+	self._stroke = create("UIStroke", { Thickness = 1.4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = frame })
+	self._scale = create("UIScale", { Parent = frame })
+
+	local card = create("Frame", {
+		Name = "OpenButtonInfo",
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Visible = false,
+		ZIndex = 151,
+		Parent = window.Gui,
+	}, { corner(8), stroke("Stroke"), padding(8, 12), listLayout(3) })
+	paint(card, "BackgroundColor3", "Background")
+	self.InfoCard = card
+	self._lines = {}
+
+	connect(frame.MouseEnter, function()
+		self._hovered = true
+		tween(self._scale, 0.2, { Scale = 1.07 }, Enum.EasingStyle.Back)
+		self:_updateInfo()
+	end)
+	connect(frame.MouseLeave, function()
+		self._hovered = false
+		tween(self._scale, 0.2, { Scale = 1 })
+		self:_updateInfo()
+	end)
+
+	local start
+	draggable(frame, function(input)
+		start = {
+			input = input,
+			position = frame.AbsolutePosition - window._overlay.AbsolutePosition,
+			moved = false,
+		}
+		self._press = start
+	end, function(input)
+		if not start or not self.Options.Draggable then
+			return
+		end
+		local dx, dy = input.X - start.input.X, input.Y - start.input.Y
+		if not start.moved and math.abs(dx) + math.abs(dy) < 7 then
+			return
+		end
+		start.moved = true
+		self:_place(Vector2.new(start.position.X + dx, start.position.Y + dy))
+		self:_updateInfo()
+	end, function()
+		if start and start.moved then
+			self._ignoreClickUntil = os.clock() + 0.2
+			Library:_dirty()
+		end
+		self._press = nil
+		start = nil
+	end)
+
+	connect(frame.Activated, function()
+		if (self._press and self._press.moved) or os.clock() < (self._ignoreClickUntil or 0) then
+			return
+		end
+		if self.Options.OnClick then
+			safeCall(self.Options.OnClick, window)
+		else
+			window:Toggle()
+		end
+	end)
+
+	themed(frame, function()
+		self:_colors()
+	end)
+	Library:_addTicker(0.5, function()
+		self:_updateText()
+	end)
+	self:Set(options or {})
+	return self
+end
+
+function OpenButton:_colors()
+	local theme, options = Library.Theme, self.Options
+	self.Frame.BackgroundColor3 = options.BackgroundColor or theme.Background
+	self.Frame.BackgroundTransparency = options.Transparency
+	self._stroke.Color = options.StrokeColor or theme.Accent
+	if self._icon then
+		self._icon.ImageColor3 = options.IconColor or theme.Accent
+	end
+	if self._text then
+		self._text.TextColor3 = options.TextColor or theme.Text
+	end
+end
+
+-- a pixel position (top left corner), kept inside the screen
+function OpenButton:_place(position)
+	local screen = self.Window._overlay.AbsoluteSize
+	local size = self.Frame.AbsoluteSize
+	if screen.X > 200 and screen.Y > 200 then
+		position = Vector2.new(
+			math.clamp(position.X, 0, math.max(0, screen.X - size.X)),
+			math.clamp(position.Y, 0, math.max(0, screen.Y - size.Y))
+		)
+	end
+	self.Dragged = position
+	self.Frame.AnchorPoint = Vector2.new(0, 0)
+	self.Frame.Position = UDim2.fromOffset(position.X, position.Y)
+end
+
+function OpenButton:SetPosition(position, anchor)
+	self.Options.Position = position
+	self.Dragged = nil
+	local preset = type(position) == "string" and BUTTON_PRESETS[position]
+	if preset then
+		self.Frame.AnchorPoint = preset[1]
+		self.Frame.Position = preset[2]
+	elseif typeof(position) == "UDim2" then
+		self.Frame.AnchorPoint = anchor or Vector2.new(0.5, 0.5)
+		self.Frame.Position = position
+	else
+		self:_place(position) -- Vector2
+	end
+	self:_updateInfo()
+end
+
+function OpenButton:_build()
+	local options, frame = self.Options, self.Frame
+	if self._content then
+		self._content:Destroy()
+	end
+	self._icon, self._text = nil, nil
+	local height = options.Size
+	local hasText = options.Text ~= nil and options.Text ~= ""
+	local round = options.Shape == "Circle" or options.Shape == "Pill"
+	self._corner.CornerRadius = UDim.new(0, round and height / 2 or (options.Shape == "Square" and 3 or 10))
+	local wide = hasText or options.Shape == "Pill"
+	frame.AutomaticSize = hasText and Enum.AutomaticSize.X or Enum.AutomaticSize.None
+	frame.Size = UDim2.fromOffset(hasText and 0 or (wide and height * 2 or height), height)
+
+	local content = create("Frame", {
+		BackgroundTransparency = 1,
+		AutomaticSize = hasText and Enum.AutomaticSize.X or Enum.AutomaticSize.None,
+		Size = hasText and UDim2.new(0, 0, 1, 0) or UDim2.fromScale(1, 1),
+		ZIndex = 150,
+		Parent = frame,
+	})
+	self._content = content
+	if hasText then
+		listLayout(8, {
+			FillDirection = Enum.FillDirection.Horizontal,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		}).Parent = content
+		padding(0, 14).Parent = content
+	end
+	if options.Image then
+		local picture = create("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = hasText and UDim2.fromOffset(height - 14, height - 14) or UDim2.fromScale(1, 1),
+			ScaleType = Enum.ScaleType.Crop,
+			LayoutOrder = 1,
+			ZIndex = 150,
+			Parent = content,
+		}, { self._corner:Clone() })
+		task.spawn(function()
+			picture.Image = Library:ResolveImage(options.Image) or ""
+		end)
+	elseif options.Icon and options.Icon ~= "" then
+		self._icon = icon(options.Icon, math.floor(height * 0.42), nil, {
+			AnchorPoint = hasText and Vector2.new(0, 0) or Vector2.new(0.5, 0.5),
+			Position = hasText and UDim2.new() or UDim2.fromScale(0.5, 0.5),
+			LayoutOrder = 1,
+			ZIndex = 150,
+			Parent = content,
+		})
+	end
+	if hasText then
+		self._text = create("TextLabel", {
+			BackgroundTransparency = 1,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.new(0, 0, 1, 0),
+			Font = FONT_BOLD,
+			TextSize = 13,
+			LayoutOrder = 2,
+			ZIndex = 150,
+			Parent = content,
+		})
+	end
+	self:_colors()
+	self:_updateText()
+end
+
+function OpenButton:_infoLines()
+	local info = self.Options.Info
+	if type(info) == "function" then
+		local ok, result = pcall(info)
+		info = ok and result or nil
+	end
+	if type(info) == "string" then
+		return string.split(info, "\n")
+	end
+	return type(info) == "table" and info or {}
+end
+
+function OpenButton:_updateText()
+	if self._text then
+		self._text.Text = Library:Format(self.Options.Text)
+	end
+	if self.InfoCard.Visible then
+		self:_updateInfo()
+	end
+end
+
+function OpenButton:_updateInfo()
+	local options, card = self.Options, self.InfoCard
+	local wanted = self._shown and options.InfoMode ~= "Never" and (options.InfoMode == "Always" or self._hovered)
+	local lines = wanted and self:_infoLines() or {}
+	if not wanted or #lines == 0 then
+		card.Visible = false
+		return
+	end
+	for index, text in ipairs(lines) do
+		local line = self._lines[index]
+		if not line then
+			line = label({
+				AutomaticSize = Enum.AutomaticSize.XY,
+				Size = UDim2.new(),
+				TextSize = 12,
+				LayoutOrder = index,
+				ZIndex = 151,
+				Parent = card,
+			})
+			self._lines[index] = line
+		end
+		line.Text = Library:Format(text)
+		line.Visible = true
+	end
+	for index = #lines + 1, #self._lines do
+		self._lines[index].Visible = false
+	end
+	-- below the button in the upper half of the screen, above it otherwise
+	local overlay = self.Window._overlay
+	local at = self.Frame.AbsolutePosition - overlay.AbsolutePosition
+	local size, screen = self.Frame.AbsoluteSize, overlay.AbsoluteSize
+	local below = at.Y + size.Y / 2 < screen.Y / 2
+	local x = at.X + size.X / 2
+	local horizontal = x < screen.X * 0.25 and 0 or (x > screen.X * 0.75 and 1 or 0.5)
+	card.AnchorPoint = Vector2.new(horizontal, below and 0 or 1)
+	card.Position = UDim2.fromOffset(at.X + size.X * horizontal, below and at.Y + size.Y + 8 or at.Y - 8)
+	card.Visible = true
+end
+
+function OpenButton:_refresh()
+	local window, mode = self.Window, self.Options.ShowWhen
+	local wanted = not window._unloading and (mode == "Always" or (mode == "Hidden" and not window.Open and not window._animating))
+	if wanted ~= self._shown then
+		self._shown = wanted
+		self.Frame.Visible = wanted
+		if wanted then
+			self._scale.Scale = 0
+			self.Frame.Rotation = -60
+			tween(self._scale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back)
+			tween(self.Frame, 0.4, { Rotation = 0 })
+		else
+			self._hovered = false
+		end
+	end
+	self:_updateInfo()
+end
+
+function OpenButton:Set(changes)
+	local position = changes.Position
+	for key, value in pairs(changes) do
+		self.Options[key] = value
+	end
+	self:_build()
+	if position ~= nil or not self._positioned then
+		self._positioned = true
+		self:SetPosition(self.Options.Position, changes.AnchorPoint)
+	end
+	self:_refresh()
+end
+
+function OpenButton:Get()
+	return table.clone(self.Options)
+end
+
+function Window:SetOpenButton(options)
+	self.OpenButton:Set(options)
+end
+
+---------------------------------------------------------------- widgets and the keybind list
+
+-- a window that lives outside the menu: it stays when the menu is closed
+function Window:CreateWidget(options)
+	local copy = table.clone(options or {})
+	copy.Title = copy.Title or "Widget"
+	copy.Pinned = copy.Pinned ~= false
+	copy.PinButton = copy.PinButton == true
+	copy.Size = copy.Size or Vector2.new(240, 200)
+	copy.MinSize = copy.MinSize or Vector2.new(160, 90)
+	copy._id = "widget:" .. copy.Title
+	return self:CreatePanel(copy)
+end
+
+function Window:ShowAllPanels()
+	for _, panel in ipairs(self._panels) do
+		panel:SetOpen(true)
+		panel:SetMinimized(false)
+	end
+end
+
+function Window:GetPanel(title)
+	for _, panel in ipairs(self._panels) do
+		if panel.Title == title then
+			return panel
+		end
+	end
+	return nil
+end
+
+-- options: Title, Position, Width, OnlyActive
+function Window:CreateKeybindList(options)
+	options = options or {}
+	if self._keybindList and not self._keybindList.Destroyed then
+		self._keybindList:SetOpen(true)
+		return self._keybindList
+	end
+	local width = options.Width or 230
+	local screen = self._overlay.AbsoluteSize
+	local panel = self:CreatePanel({
+		Title = options.Title or "Keybinds",
+		Icon = "keyboard",
+		Size = Vector2.new(width, 80),
+		MinSize = Vector2.new(width, 70),
+		Position = options.Position or Vector2.new(14, math.max(120, screen.Y * 0.4)),
+		Columns = 0,
+		Resizable = false,
+		Pinned = true,
+		PinButton = false,
+		_id = "keybinds",
+	})
+	self._keybindList = panel
+	panel.OnlyActive = options.OnlyActive == true
+
+	listLayout(4).Parent = panel.Content
+	local rows, signature = {}, nil
+
+	local function collect()
+		local list = {}
+		for _, bind in ipairs(Library._keybinds) do
+			if bind.Value and bind.ShowInList ~= false and bind.Enabled then
+				local active = bind:GetState() == true
+				if active or not panel.OnlyActive then
+					local name = bind.Name or (bind._owner and bind._owner.Name) or "Keybind"
+					table.insert(list, { name = name, key = bind:GetKeyName(), mode = bind.Mode, active = active })
+				end
+			end
+		end
+		return list
+	end
+
+	function panel:Update()
+		local list = collect()
+		local parts = {}
+		for _, item in ipairs(list) do
+			table.insert(parts, item.name .. item.key .. item.mode .. tostring(item.active))
+		end
+		local current = table.concat(parts, "|") .. "#" .. #list
+		if current == signature then
+			return
+		end
+		signature = current
+		for _, row in ipairs(rows) do
+			row:Destroy()
+		end
+		rows = {}
+		if #list == 0 then
+			list = { { name = panel.OnlyActive and "Nothing active" or "No keybinds", empty = true } }
+		end
+		for index, item in ipairs(list) do
+			local row = makeRow(panel.Content, 20)
+			row.LayoutOrder = index
+			label({
+				Position = UDim2.fromOffset(4, 0),
+				Size = UDim2.new(1, -90, 1, 0),
+				TextSize = 12,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Text = item.name,
+				Parent = row,
+			}, item.active and "Text" or "SubText")
+			if not item.empty then
+				label({
+					AnchorPoint = Vector2.new(1, 0),
+					Position = UDim2.new(1, -4, 0, 0),
+					Size = UDim2.fromOffset(84, 20),
+					TextSize = 11,
+					Font = FONT_BOLD,
+					TextXAlignment = Enum.TextXAlignment.Right,
+					Text = "[" .. item.key .. "]  " .. string.lower(item.mode),
+					Parent = row,
+				}, item.active and "Accent" or "SubText")
+			end
+			table.insert(rows, row)
+		end
+		local height = 56 + #list * 24
+		panel.MinSize = Vector2.new(width, math.min(70, height))
+		panel:SetSize(Vector2.new(panel.Size.X, height), 0.2)
+	end
+
+	function panel:SetOnlyActive(onlyActive)
+		self.OnlyActive = onlyActive == true
+		self:Update()
+	end
+
+	panel:Update()
+	Library:_addTicker(0.15, function()
+		panel:Update()
+	end, panel.Frame)
+	return panel
+end
+
+---------------------------------------------------------------- configs
+
+local function encodeScalar(value)
+	return HttpService:JSONEncode(value)
+end
+
+-- JSONEncode writes one long line; this produces a readable file
+local function prettyJson(value, depth)
+	depth = depth or 0
+	if type(value) ~= "table" then
+		return encodeScalar(value)
+	end
+	local pad, inner = string.rep("  ", depth), string.rep("  ", depth + 1)
+	if next(value) == nil then
+		return "[]"
+	end
+	local lines = {}
+	if #value > 0 then
+		for _, item in ipairs(value) do
+			table.insert(lines, inner .. prettyJson(item, depth + 1))
+		end
+		return "[\n" .. table.concat(lines, ",\n") .. "\n" .. pad .. "]"
+	end
+	local keys = {}
+	for key in pairs(value) do
+		table.insert(keys, tostring(key))
+	end
+	table.sort(keys)
+	for _, key in ipairs(keys) do
+		table.insert(lines, inner .. encodeScalar(key) .. ": " .. prettyJson(value[key], depth + 1))
+	end
+	return "{\n" .. table.concat(lines, ",\n") .. "\n" .. pad .. "}"
+end
+
+local SNOW_KEYS = { "Enabled", "Style", "Image", "Count", "Speed", "Wind", "MinSize", "MaxSize", "Opacity", "MouseReactive", "IdleSpeed", "MoveSpeed" }
+
+local function windowState(window)
+	local snow, saved = window:GetSnowOptions(), {}
+	for _, key in ipairs(SNOW_KEYS) do
+		saved[key] = snow[key]
+	end
+	saved.Color = snow.Color:ToHex()
+	local position = window._position
+	local state = {
+		width = window.Size.X,
+		height = window.Size.Y,
+		position = { position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset },
+		minimized = window.Minimized,
+		tab = window.Current and window.Current.Name or nil,
+		tabAlignment = window.TabAlignment,
+		animation = window.Animation,
+		snow = saved,
+		keybindsOnlyActive = window._keybindList and window._keybindList.OnlyActive or nil,
+	}
+	local dragged = window.OpenButton.Dragged
+	if dragged then
+		state.openButton = { dragged.X, dragged.Y }
+	end
+	return state
+end
+
+local function panelState(panel)
+	return {
+		open = panel.Open,
+		pinned = panel.Pinned,
+		minimized = panel.Minimized,
+		x = panel.Position.X,
+		y = panel.Position.Y,
+		w = panel.Size.X,
+		h = panel.Size.Y,
+	}
+end
+
+function Library:_applyPanelState(panel, state)
+	if type(state) ~= "table" then
+		return
+	end
+	if tonumber(state.w) and tonumber(state.h) and panel.Id ~= "keybinds" then
+		panel:SetSize(Vector2.new(state.w, state.h))
+	end
+	if tonumber(state.x) and tonumber(state.y) then
+		panel:SetPosition(Vector2.new(state.x, state.y))
+	end
+	panel:SetMinimized(state.minimized == true)
+	panel:SetPinned(state.pinned == true)
+	panel:SetOpen(state.open ~= false)
+end
+
+local function applyWindowState(window, state)
+	if type(state) ~= "table" then
+		return
+	end
+	if type(state.snow) == "table" then
+		local changes = {}
+		for _, key in ipairs(SNOW_KEYS) do
+			changes[key] = state.snow[key]
+		end
+		if changes.Style ~= "Custom" then
+			changes.Image = nil
+		end
+		if type(state.snow.Color) == "string" then
+			changes.Color = Color3.fromHex(state.snow.Color)
+		end
+		window:SetSnowOptions(changes)
+	end
+	if table.find(TAB_ALIGNMENTS, state.tabAlignment) then
+		window:SetTabAlignment(state.tabAlignment)
+	end
+	if table.find(ANIMATIONS, state.animation) then
+		window:SetAnimation(state.animation)
+	end
+	if tonumber(state.width) and tonumber(state.height) then
+		closePopup()
+		local width, height = window:_clampSize(state.width, state.height)
+		local screen = window._overlay.AbsoluteSize
+		local scale = window._baseScale
+		if screen.X > 200 and screen.Y > 200 then
+			width = math.min(width, math.floor((screen.X - 10) / scale))
+			height = math.min(height, math.floor((screen.Y - 10) / scale))
+		end
+		window.Size = Vector2.new(width, height)
+		window._body.Size = UDim2.fromOffset(width, height)
+		local p = state.position
+		if type(p) == "table" and #p == 4 then
+			local offsetX, offsetY = p[2], p[4]
+			-- never restore a window to somewhere off screen
+			if screen.X > 200 and screen.Y > 200 then
+				local x = p[1] * screen.X + offsetX
+				local y = p[3] * screen.Y + offsetY
+				offsetX += math.clamp(x, 60, screen.X - 60) - x
+				offsetY += math.clamp(y, 0, screen.Y - 46) - y
+			end
+			window._position = UDim2.new(p[1], offsetX, p[3], offsetY)
+		end
+		if not window._animating then
+			tween(window._main, 0.3, {
+				Position = window._position,
+				Size = UDim2.fromOffset(width, window.Minimized and 46 or height),
+			})
+		end
+		window:_layoutTabs()
+	end
+	if type(state.minimized) == "boolean" then
+		window.Minimized = state.minimized
+		window:_updateGrips()
+		if not window._animating then
+			tween(window._main, 0.3, { Size = UDim2.fromOffset(window.Size.X, state.minimized and 46 or window.Size.Y) })
+		end
+	end
+	if state.tab then
+		local tab = window:GetTab(state.tab)
+		if tab then
+			window:SelectTab(tab)
+		end
+	end
+	if type(state.openButton) == "table" then
+		window.OpenButton:_place(Vector2.new(state.openButton[1], state.openButton[2]))
+	end
+end
+
+-- the whole interface state as readable JSON
+function Library:GetConfig()
+	local window = self.Window
+	local flags = {}
+	for flag, element in pairs(self._elements) do
+		if element.Type == "ColorPicker" then
+			flags[flag] = { color = element.Value:ToHex(), alpha = element.Alpha }
+		elseif element.Type == "Keybind" then
+			local key = element.Value
+			flags[flag] = { key = key and key.Name or "", mouse = key ~= nil and MOUSE_NAMES[key] ~= nil }
+		elseif element.Type ~= "Code" and not PASSIVE[element.Type] then
+			flags[flag] = element.Value
+		end
+	end
+	-- values that were loaded but whose element does not exist yet are kept
+	for flag, value in pairs(self._pending) do
+		if flags[flag] == nil then
+			flags[flag] = value
+		end
+	end
+	local data = { version = 2, flags = flags }
+	if window then
+		data.window = windowState(window)
+		data.layout = self:GetLayout()
+		local panels = table.clone(window._pendingPanels)
+		for _, panel in ipairs(window._panels) do
+			if not panel._popout and not panel.Temporary then
+				panels[panel.Id] = panelState(panel)
+			end
+		end
+		data.panels = panels
+	end
+	return prettyJson(data)
+end
+
+function Library:_applyFlag(element, value)
+	-- code is never loaded from a config: a shared config must not run scripts
+	if element.Type == "Code" or PASSIVE[element.Type] then
+		return true
+	end
+	return (pcall(function()
+		if element.Type == "ColorPicker" then
+			element:Set(Color3.fromHex(value.color), value.alpha)
+		elseif element.Type == "Keybind" then
+			local key = nil
+			if value.key ~= "" then
+				key = value.mouse and Enum.UserInputType[value.key] or Enum.KeyCode[value.key]
+			end
+			element:Set(key)
+		else
+			element:Set(value)
+		end
+	end))
+end
+
+function Library:LoadConfig(json)
+	local window = self.Window
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(json)
+	end)
+	-- a config is a JSON object; arrays and scalars are not configs
+	if not window or not ok or type(data) ~= "table" or data[1] ~= nil then
+		return false
+	end
+	local flags = data.flags
+	if type(flags) ~= "table" then
+		-- configs made by version 3.0: flags at the top level
+		flags = table.clone(data)
+		data = { layout = data._layout }
+		flags._layout = nil
+	end
+	self._loading = true
+	local success = pcall(applyWindowState, window, data.window)
+
+	local order = {}
+	for flag in pairs(flags) do
+		if type(flag) == "string" then
+			table.insert(order, flag)
+		end
+	end
+	-- the theme goes first so the saved accent is not overwritten
+	table.sort(order, function(a, b)
+		if a == "_theme" or b == "_theme" then
+			return a == "_theme" and b ~= "_theme"
+		end
+		return a < b
+	end)
+	table.clear(self._pending)
+	for _, flag in ipairs(order) do
+		local element = self._elements[flag]
+		if element then
+			success = self:_applyFlag(element, flags[flag]) and success
+		else
+			self._pending[flag] = flags[flag] -- applied when the element is created
+		end
+	end
+
+	if type(data.panels) == "table" then
+		table.clear(window._pendingPanels)
+		for id, state in pairs(data.panels) do
+			if id == "keybinds" and not window._keybindList and state.open ~= false then
+				window:CreateKeybindList({ OnlyActive = data.window and data.window.keybindsOnlyActive })
+			end
+			local panel
+			for _, candidate in ipairs(window._panels) do
+				if candidate.Id == id then
+					panel = candidate
+				end
+			end
+			if panel then
+				self:_applyPanelState(panel, state)
+			else
+				window._pendingPanels[id] = state
+			end
+		end
+	end
+	if type(data.layout) == "table" then
+		window._savedLayout = data.layout
+		self:SetLayout(data.layout)
+	end
+	self._loading = false
+	window._dirtyAt = nil
+	return success
+end
+
+function Library:_folder()
+	return hubFolder()
+end
+
+local function configPath(name)
+	return hubFolder() .. "/" .. name .. ".json"
+end
+
+local function memoryStore()
+	local hub = hubFolder()
+	Library._memory[hub] = Library._memory[hub] or { configs = {} }
+	return Library._memory[hub]
+end
+
+function Library:HasFileSystem()
+	return Env.hasFiles()
+end
+
+function Library:SaveConfig(name)
+	name = cleanName(name or self.ConfigName, "config")
+	local content = self:GetConfig()
+	if Env.hasFiles() then
+		local ok, err = pcall(function()
+			ensureFolder(hubFolder())
+			writefile(configPath(name), content)
+		end)
+		if not ok then
+			return false, tostring(err)
+		end
+	else
+		memoryStore().configs[name] = content
+	end
+	self.ConfigName = name
+	return true, name
+end
+
+function Library:ConfigExists(name)
+	name = cleanName(name, "config")
+	if Env.hasFiles() then
+		local ok, result = pcall(isfile, configPath(name))
+		return ok and result == true
+	end
+	return memoryStore().configs[name] ~= nil
+end
+
+function Library:LoadConfigFile(name)
+	name = cleanName(name or self.ConfigName, "config")
+	if not self:ConfigExists(name) then
+		return false, "config not found: " .. name
+	end
+	local content
+	if Env.hasFiles() then
+		local ok, result = pcall(readfile, configPath(name))
+		if not ok then
+			return false, tostring(result)
+		end
+		content = result
+	else
+		content = memoryStore().configs[name]
+	end
+	self.ConfigName = name
+	if not self:LoadConfig(content) then
+		return false, "the config is damaged or only partly applied"
+	end
+	return true, name
+end
+
+function Library:DeleteConfig(name)
+	name = cleanName(name, "config")
+	if not self:ConfigExists(name) then
+		return false
+	end
+	if Env.hasFiles() then
+		if type(delfile) ~= "function" or not pcall(delfile, configPath(name)) then
+			return false
+		end
+	else
+		memoryStore().configs[name] = nil
+	end
+	if self:GetAutoload() == name then
+		self:SetAutoload(nil)
+	end
+	return true
+end
+
+function Library:ListConfigs()
+	local names = {}
+	if Env.hasFiles() then
+		if type(listfiles) == "function" then
+			local ok, files = pcall(listfiles, hubFolder())
+			for _, path in ipairs(ok and files or {}) do
+				-- some executors return backslashes
+				local name = string.match(path, "([^/\\]+)%.json$")
+				if name then
+					table.insert(names, name)
+				end
+			end
+		end
+	else
+		for name in pairs(memoryStore().configs) do
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+function Library:GetAutoload()
+	if Env.hasFiles() then
+		local ok, result = pcall(function()
+			local path = hubFolder() .. "/autoload.txt"
+			return isfile(path) and readfile(path) or nil
+		end)
+		result = ok and result and string.match(result, "^%s*(.-)%s*$")
+		return result and result ~= "" and result or nil
+	end
+	return memoryStore().autoload
+end
+
+function Library:SetAutoload(name)
+	name = name and cleanName(name, "config") or nil
+	if Env.hasFiles() then
+		return (pcall(function()
+			ensureFolder(hubFolder())
+			writefile(hubFolder() .. "/autoload.txt", name or "")
+		end))
+	end
+	memoryStore().autoload = name
+	return true
+end
+
+-- loads the config selected for auto load; safe to call more than once
+function Library:LoadAutoload()
+	local window = self.Window
+	if not window then
+		return false
+	end
+	local name = window._configOverride or self:GetAutoload()
+	if not name or not self:ConfigExists(name) then
+		return false
+	end
+	window._autoloaded = true
+	return (self:LoadConfigFile(name))
+end
+
+function Library:SetAutoSave(enabled)
+	self.AutoSave = enabled == true
+end
+
+-- something worth saving has changed
+function Library:_dirty()
+	local window = self.Window
+	if window and not self._loading then
+		window._dirtyAt = os.clock()
+	end
+end
+
+function Library:_autoSaveStep()
+	local window = self.Window
+	if self.AutoSave and window and window._dirtyAt and os.clock() - window._dirtyAt >= 1 then
+		window._dirtyAt = nil
+		self:SaveConfig()
+	end
+end
+
+---------------------------------------------------------------- settings tab
+
+function Window:AddSettingsTab()
+	local tab = self:AddTab({ Name = "Settings", Icon = "settings" })
+
+	local look = tab:AddSection({ Name = "Appearance", Icon = "palette", Side = "Left" })
+	-- built-in themes first (calm ones on top), then custom ones
+	local themeNames = table.clone(THEME_ORDER)
+	local custom = {}
+	for name in pairs(Library.Themes) do
+		if not table.find(THEME_ORDER, name) then
+			table.insert(custom, name)
+		end
+	end
+	table.sort(custom)
+	for _, name in ipairs(custom) do
+		table.insert(themeNames, name)
+	end
+	local accent
+	look:AddDropdown({
+		Name = "Theme",
+		Flag = "_theme",
+		Options = themeNames,
+		Default = self._themeName,
+		Callback = function(name)
+			if name then
+				accent:Set(Library.Themes[name].Accent, 1, true)
+				Library:SetThemePreset(name)
+			end
+		end,
+	})
+	accent = look:AddColorPicker({
+		Name = "Accent color",
+		Flag = "_accent",
+		Default = Library.Theme.Accent,
+		Callback = function(color)
+			Library:SetAccent(color)
+		end,
+	})
+	look:AddDropdown({
+		Name = "Menu animation",
+		Flag = "_animation",
+		Options = ANIMATIONS,
+		Default = self.Animation,
+		Callback = function(name)
+			if name then
+				self:SetAnimation(name)
+			end
+		end,
+	})
+	look:AddDropdown({
+		Name = "Tab alignment",
+		Flag = "_tabAlignment",
+		Options = TAB_ALIGNMENTS,
+		Default = self.TabAlignment,
+		Callback = function(name)
+			if name then
+				self:SetTabAlignment(name)
+			end
+		end,
+	})
+	look:AddKeybind({
+		Name = "Open / close menu",
+		Flag = "_menuKey",
+		Default = self.ToggleKey,
+		Mode = "Press",
+		OnChanged = function(key)
+			self.ToggleKey = key
+		end,
+	}).ShowInList = false
+
+	local windows = tab:AddSection({ Name = "Windows", Icon = "layout-grid", Side = "Left" })
+	windows:AddToggle({
+		Name = "Keybind list",
+		Default = self._keybindList ~= nil and self._keybindList.Open,
+		Callback = function(on)
+			if on then
+				self:CreateKeybindList()
+			elseif self._keybindList then
+				self._keybindList:SetOpen(false)
+			end
+		end,
+	})
+	windows:AddToggle({
+		Name = "Keybind list: active only",
+		Callback = function(on)
+			if self._keybindList then
+				self._keybindList:SetOnlyActive(on)
+			end
+		end,
+	})
+	windows:AddDropdown({
+		Name = "Open button",
+		Flag = "_openButtonWhen",
+		Options = { "Hidden", "Always", "Never" },
+		Default = self.OpenButton.Options.ShowWhen,
+		Tooltip = "Hidden: only while the menu is closed",
+		Callback = function(value)
+			if value then
+				self:SetOpenButton({ ShowWhen = value })
+			end
+		end,
+	})
+	windows:AddDropdown({
+		Name = "Open button position",
+		Options = PRESET_NAMES,
+		Callback = function(value)
+			if value then
+				self.OpenButton:SetPosition(value)
+				Library:_dirty()
+			end
+		end,
+	})
+	windows:AddButton({
+		Name = "Show closed windows",
+		Icon = "eye",
+		Callback = function()
+			self:ShowAllPanels()
+		end,
+	})
+	windows:AddButton({
+		Name = "Reset block layout",
+		Icon = "rotate-ccw",
+		Callback = function()
+			Library:ResetLayout()
+		end,
+	})
+
+	self:_addSnowSettings(tab)
+	self:_addConfigSettings(tab)
+	return tab
+end
+
+function Window:_addConfigSettings(tab)
+	local config = tab:AddSection({ Name = "Configs", Icon = "save", Side = "Right" })
+	local function notify(ok, text)
+		Library:Notify({ Title = "Config", Text = text, Type = ok and "Success" or "Error", Duration = 3 })
+	end
+	config:AddLabel(Env.hasFiles() and ("Folder: workspace/" .. hubFolder())
+		or "No file system: configs are kept until you leave")
+
+	local initial = Library.ConfigName or Library:GetAutoload() or "config"
+	local nameBox, list, autoToggle
+	local function selected()
+		return cleanName(nameBox.Value, "config")
+	end
+	local function refresh()
+		list:SetOptions(Library:ListConfigs())
+		list:Set(Library:ConfigExists(selected()) and selected() or nil, true)
+		autoToggle:Set(Library:GetAutoload() == selected(), true)
+	end
+
+	nameBox = config:AddTextbox({
+		Name = "Config name",
+		Default = initial,
+		Placeholder = "config",
+		Callback = function()
+			refresh()
+		end,
+	})
+	list = config:AddDropdown({
+		Name = "Saved configs",
+		Options = Library:ListConfigs(),
+		Callback = function(name)
+			if name then
+				nameBox:Set(name, true)
+				autoToggle:Set(Library:GetAutoload() == name, true)
+			end
+		end,
+	})
+	config:AddButton({
+		Name = "Save",
+		Icon = "save",
+		Callback = function()
+			local ok, result = Library:SaveConfig(selected())
+			refresh()
+			notify(ok, ok and ("Saved: " .. result) or result)
+		end,
+	})
+	config:AddButton({
+		Name = "Load",
+		Icon = "download",
+		Callback = function()
+			local ok, result = Library:LoadConfigFile(selected())
+			refresh()
+			notify(ok, ok and ("Loaded: " .. result) or result)
+		end,
+	})
+	config:AddButton({
+		Name = "Delete",
+		Icon = "trash-2",
+		Callback = function()
+			local name = selected()
+			self:Dialog({
+				Title = "Delete config?",
+				Text = name,
+				Buttons = {
+					{ Text = "Cancel" },
+					{
+						Text = "Delete",
+						Primary = true,
+						Callback = function()
+							local ok = Library:DeleteConfig(name)
+							refresh()
+							notify(ok, ok and ("Deleted: " .. name) or "Nothing to delete")
+						end,
+					},
+				},
+			})
+		end,
+	})
+	autoToggle = config:AddToggle({
+		Name = "Auto load this config",
+		Default = Library:GetAutoload() == initial,
+		Callback = function(on)
+			local name = selected()
+			if on then
+				if not Library:ConfigExists(name) then
+					Library:SaveConfig(name)
+				end
+				Library:SetAutoload(name)
+				refresh()
+			elseif Library:GetAutoload() == name then
+				Library:SetAutoload(nil)
+			end
+		end,
+	})
+	config:AddToggle({
+		Name = "Auto save changes",
+		Default = Library.AutoSave,
+		Callback = function(on)
+			Library:SetAutoSave(on)
+			if on then
+				Library:SaveConfig(selected())
+				refresh()
+			end
+		end,
+	})
+	config:AddDivider()
+	local import = config:AddTextbox({ Name = "Share", Placeholder = "paste a config here to import" })
+	config:AddButton({
+		Name = "Copy to clipboard",
+		Icon = "copy",
+		Callback = function()
+			local content = Library:GetConfig()
+			if Library:SetClipboard(content) then
+				notify(true, "Copied to the clipboard")
+			else
+				import:Set(content, true)
+				notify(true, "No clipboard access: copy it from the Share field")
+			end
+		end,
+	})
+	config:AddButton({
+		Name = "Import",
+		Icon = "upload",
+		Callback = function()
+			local ok = Library:LoadConfig(import.Value)
+			notify(ok, ok and "Imported" or "This is not a valid config")
+		end,
+	})
+	config:AddButton({
+		Name = "Reset settings",
+		Icon = "refresh-cw",
+		Callback = function()
+			Library:ResetConfig()
+		end,
+	})
+	config:AddButton({
+		Name = "Unload interface",
+		Icon = "power",
+		Callback = function()
+			self:Dialog({
+				Title = "Unload interface?",
+				Text = "The menu and every window will be removed.",
+				Buttons = {
+					{ Text = "Cancel" },
+					{
+						Text = "Unload",
+						Primary = true,
+						Callback = function()
+							Library:Unload()
+						end,
+					},
+				},
+			})
+		end,
+	})
 end
 
 ---------------------------------------------------------------- library
@@ -4749,6 +6263,12 @@ function Library:CreateWindow(options)
 		_z = 10,
 		_hosts = {},
 		_sectionList = {},
+		_tickers = {},
+		_pendingPanels = {},
+		TabAlignment = table.find({ "Left", "Center", "Right", "Fill" }, options.TabAlignment) and options.TabAlignment or "Left",
+		Hub = options.Hub or options.Title or "Lumen",
+		Icon = options.Icon or "sparkles",
+		_configOverride = options.Config,
 		Resizable = options.Resizable ~= false,
 		MinSize = Vector2.new(math.min(minSize.X, size.X), math.min(minSize.Y, size.Y)),
 		MaxSize = options.MaxSize,
@@ -4759,7 +6279,18 @@ function Library:CreateWindow(options)
 		_baseScale = 1,
 	}, Window)
 	self.Window = window
+	window.Hub = (string.gsub(string.gsub(tostring(window.Hub), "[^%w _%-%.]", ""), "^[%. ]+", ""))
+	if window.Hub == "" then
+		window.Hub = "Lumen"
+	end
+	self.ConfigName = options.Config
+	self.AutoSave = options.AutoSave == true
+	self._startedAt = os.clock()
+	table.clear(self._pending)
 	hookGlobalInput()
+	connect(RunService.Heartbeat, function(delta)
+		self:_tick(delta)
+	end)
 
 	if options.Backdrop ~= false then
 		window._backdrop = create("Frame", {
@@ -4888,6 +6419,7 @@ function Library:CreateWindow(options)
 			startPosition.X.Scale, startPosition.X.Offset + delta.X,
 			startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
 		)
+		Library:_dirty()
 		tween(main, 0.08, { Position = window._position })
 	end)
 
@@ -4958,27 +6490,6 @@ function Library:CreateWindow(options)
 	})
 	paint(window._beam, "BackgroundColor3", "Accent")
 
-	-- reopen button (needed on phones)
-	local openButton = create("TextButton", {
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 64),
-		Size = UDim2.fromOffset(40, 40),
-		Visible = false,
-		ZIndex = 150,
-		Parent = gui,
-	}, { corner(20), stroke("Accent") })
-	paint(openButton, "BackgroundColor3", "Background")
-	icon(options.Icon or "sparkles", 18, "Accent", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Parent = openButton,
-	})
-	connect(openButton.Activated, function()
-		window:SetOpen(true)
-	end)
-	window._openButton = openButton
-	window._openScale = create("UIScale", { Parent = openButton })
-
 	window._overlay = create("Frame", {
 		Name = "Overlay",
 		BackgroundTransparency = 1,
@@ -4997,6 +6508,9 @@ function Library:CreateWindow(options)
 	paint(tip, "BackgroundColor3", "Element")
 	paint(tip, "TextColor3", "Text")
 	window._tooltip = tip
+
+	window.OpenButton = createOpenButton(window, options.OpenButton)
+	window._openButton = window.OpenButton.Frame
 
 	window._toasts = create("Frame", {
 		Name = "Notifications",
@@ -5047,6 +6561,12 @@ function Library:CreateWindow(options)
 	connect(gui:GetPropertyChangedSignal("AbsoluteSize"), fit)
 	fit()
 
+	connect(window._tabList:GetPropertyChangedSignal("AbsoluteSize"), function()
+		window:_layoutTabs()
+	end)
+	self:_addTicker(0.5, function()
+		self:_autoSaveStep()
+	end)
 	window:_animate(true) -- intro animation
 
 	connect(gui.Destroying, function()
@@ -5054,6 +6574,15 @@ function Library:CreateWindow(options)
 			Library:Unload(true)
 		end
 	end)
+
+	if options.AutoLoad ~= false then
+		-- runs after the calling script has finished building the interface
+		task.defer(function()
+			if self.Window == window and not window._autoloaded then
+				self:LoadAutoload()
+			end
+		end)
+	end
 
 	return window
 end
@@ -5235,9 +6764,10 @@ function Library:OnFlagChanged(fn)
 end
 
 function Library:ResetConfig()
+	table.clear(self._pending)
 	for _, element in pairs(table.clone(self._elements)) do
 		-- the accent comes from the theme, so it is not reset separately
-		if element.Flag ~= "_theme" and element.Type ~= "Progress" and element.Type ~= "Code" then
+		if element.Flag ~= "_theme" and element.Type ~= "Code" and not PASSIVE[element.Type] then
 			element:Reset()
 		end
 	end
@@ -5261,72 +6791,6 @@ function Library:GetIcons()
 	return names
 end
 
-function Library:GetConfig()
-	local data = {}
-	for flag, element in pairs(self._elements) do
-		if element.Type == "Progress" or element.Type == "Code" then
-			continue
-		elseif element.Type == "ColorPicker" then
-			data[flag] = { color = element.Value:ToHex(), alpha = element.Alpha }
-		elseif element.Type == "Keybind" then
-			local key = element.Value
-			data[flag] = { key = key and key.Name or "", mouse = key ~= nil and MOUSE_NAMES[key] ~= nil }
-		else
-			data[flag] = element.Value
-		end
-	end
-	data._layout = self:GetLayout()
-	return HttpService:JSONEncode(data)
-end
-
-function Library:LoadConfig(json)
-	local ok, data = pcall(function()
-		return HttpService:JSONDecode(json)
-	end)
-	if not ok or type(data) ~= "table" then
-		return false
-	end
-	-- the theme goes first so the saved accent is not overwritten
-	local order = {}
-	for flag in pairs(data) do
-		if flag ~= "_layout" then
-			table.insert(order, flag)
-		end
-	end
-	table.sort(order, function(a, b)
-		if a == "_theme" or b == "_theme" then
-			return a == "_theme" and b ~= "_theme"
-		end
-		return a < b
-	end)
-	local success = true
-	for _, flag in ipairs(order) do
-		local value = data[flag]
-		local element = self._elements[flag]
-		-- code is never loaded from a config: a shared config must not run scripts
-		if element and element.Type ~= "Progress" and element.Type ~= "Code" then
-			local applied = pcall(function()
-				if element.Type == "ColorPicker" then
-					element:Set(Color3.fromHex(value.color), value.alpha)
-				elseif element.Type == "Keybind" then
-					local key = nil
-					if value.key ~= "" then
-						key = value.mouse and Enum.UserInputType[value.key] or Enum.KeyCode[value.key]
-					end
-					element:Set(key)
-				else
-					element:Set(value)
-				end
-			end)
-			success = success and applied
-		end
-	end
-	if data._layout then
-		self:SetLayout(data._layout)
-	end
-	return success
-end
-
 function Library:_cleanup(window)
 	if self.Window ~= window then
 		return
@@ -5341,6 +6805,7 @@ function Library:_cleanup(window)
 	table.clear(self._elements)
 	table.clear(self._flagListeners)
 	table.clear(self._layoutListeners)
+	table.clear(self._pending)
 	table.clear(self.Flags)
 	table.clear(self._popups)
 	self._listening = nil
