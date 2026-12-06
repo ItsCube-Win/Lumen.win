@@ -1,4 +1,4 @@
-# Lumen UI 3.0: API reference
+# Lumen UI 4.0: API reference
 
 - [Loading](#loading)
 - [Library](#library)
@@ -9,6 +9,10 @@
 - [Elements](#elements)
 - ["..." menus](#-menus)
 - [Floating windows](#floating-windows)
+- [Widgets and the keybind list](#widgets-and-the-keybind-list)
+- [Open button](#open-button)
+- [Stats and images](#stats-and-images)
+- [Tab alignment](#tab-alignment)
 - [Code and editor](#code-and-editor)
 - [Moving blocks and layout](#moving-blocks-and-layout)
 - [Notifications](#notifications)
@@ -49,6 +53,12 @@ Callbacks run in their own thread. An error inside one is reported with `warn` a
 | `Backdrop` | bool | `true` | Dim the background |
 | `Blur` | bool | `true` | BlurEffect in Lighting |
 | `Snow` | bool / table | on | `false` turns it off, a table sets [snow options](#snow) |
+| `Hub` | string | `Title` | Name of your hub. Configs are stored in `workspace/Lumen.win/<Hub>/` |
+| `TabAlignment` | string | `"Left"` | `Left`, `Center`, `Right`, `Fill`. See [Tab alignment](#tab-alignment) |
+| `OpenButton` | table | circle at the top | Look, position and content of the open button. See [Open button](#open-button) |
+| `AutoLoad` | bool | `true` | Load the config chosen as "auto load" when the window is created |
+| `Config` | string | none | Load this config by name instead of the auto load one |
+| `AutoSave` | bool | `false` | Save the current config a second after something changes |
 
 ### Methods
 
@@ -58,8 +68,23 @@ Callbacks run in their own thread. An error inside one is reported with `warn` a
 | `Lumen:GetElement(flag)` | Element / nil | Element by flag |
 | `Lumen:SetFlag(flag, value, silent?)` | bool | Set a value by flag |
 | `Lumen:OnFlagChanged(fn(flag, value))` | unsubscribe function | Watch every flag |
-| `Lumen:GetConfig()` | string | JSON config (values and block layout) |
-| `Lumen:LoadConfig(json)` | bool | Apply a config |
+| `Lumen:GetConfig()` | string | JSON config: values, window size and position, block layout, open windows |
+| `Lumen:LoadConfig(json)` | bool | Apply a config string (also the old 3.0 format). `false` if it is not a JSON object |
+| `Lumen:SaveConfig(name?)` | bool, name / error | Write `Lumen.win/<Hub>/<name>.json` |
+| `Lumen:LoadConfigFile(name)` | bool, error? | Read and apply a saved config |
+| `Lumen:DeleteConfig(name)` | bool | Delete a saved config (clears auto load if it pointed there) |
+| `Lumen:ListConfigs()` | {string} | Saved config names |
+| `Lumen:ConfigExists(name)` | bool | |
+| `Lumen:SetAutoload(name?)` / `GetAutoload()` | bool / string | Config loaded on start. `nil` turns it off |
+| `Lumen:LoadAutoload()` | bool | Load it now |
+| `Lumen:SetAutoSave(bool)` | | Auto save on or off |
+| `Lumen:HasFileSystem()` | bool | `writefile` and friends exist |
+| `Lumen:GetExecutor()` | table | `{ Name, Version }` from `identifyexecutor` |
+| `Lumen:SetClipboard(text)` | bool | `setclipboard` if it exists |
+| `Lumen:RegisterStat(name, fn)` | | Add a `{name}` template value |
+| `Lumen:GetStat(name)` | any | Value of a stat |
+| `Lumen:Format(template)` | string | Fill `{fps}`, `{ping}`... in a text |
+| `Lumen:ResolveImage(source)` | string / nil | Number, `rbxassetid://` or `https://` link to an image id |
 | `Lumen:ResetConfig()` | | Restore default values |
 | `Lumen:GetLayout()` / `Lumen:SetLayout(table)` | table / bool | Block positions |
 | `Lumen:ResetLayout()` | | Put every block back |
@@ -80,12 +105,18 @@ Fields: `Lumen.Flags`, `Lumen.Theme`, `Lumen.Themes`, `Lumen.SyntaxColors`, `Lum
 | Method | Description |
 |---|---|
 | `Window:AddTab({ Name, Icon? })` -> Tab | New tab |
-| `Window:AddSettingsTab()` -> Tab | Theme, accent, animation, menu key, snow, config, layout reset, unload |
+| `Window:AddSettingsTab()` -> Tab | Theme, accent, animation, menu key, tab alignment, open button, keybind list, snow, configs (save, load, delete, auto load, auto save, share), reset, unload |
 | `Window:GetTab(name)` -> Tab / nil | Find a tab |
 | `Window:SelectTab(tab)` | Open a tab |
 | `Window:CreatePanel(options)` -> Panel | [Floating window](#floating-windows) |
 | `Window:GetPanels()` | List of floating windows |
 | `Window:CreateEditor(options)` -> editor | [Code editor window](#code-and-editor) |
+| `Window:CreateWidget(options)` -> Panel | [Widget](#widgets-and-the-keybind-list): a window that stays when the menu closes |
+| `Window:CreateKeybindList(options)` -> Panel | [List of keybinds](#widgets-and-the-keybind-list) |
+| `Window:GetPanel(title)` -> Panel / nil | Find a floating window or widget |
+| `Window:ShowAllPanels()` | Open every floating window |
+| `Window:SetOpenButton(options)` | Change the [open button](#open-button) |
+| `Window:SetTabAlignment(name)` | [Tab alignment](#tab-alignment) |
 | `Window:Toggle()` | Show / hide |
 | `Window:SetOpen(bool, onHidden?)` | `onHidden` runs after the closing animation |
 | `Window:IsOpen()` -> bool | |
@@ -104,7 +135,7 @@ Fields: `Lumen.Flags`, `Lumen.Theme`, `Lumen.Themes`, `Lumen.SyntaxColors`, `Lum
 | `Window:SetSnowImage(id)` -> bool | Custom snowflake image |
 | `Window:Dialog(options)` -> close() | Modal dialog |
 
-`Window.Mount` is `"CoreGui"` or `"PlayerGui"`.
+`Window.Mount` is `"CoreGui"` or `"PlayerGui"`. `Window.OpenButton` is the [open button](#open-button) object. `Window.Hub` is the hub name.
 
 ```lua
 Window:Dialog({
@@ -239,6 +270,13 @@ local p = Section:AddParagraph({ Title = "Title", Text = "Description" })
 Section:AddDivider()
 ```
 
+### Stat, Image
+```lua
+Section:AddStat({ Text = "{fps} FPS   {ping} ms", Interval = 0.5 })
+Section:AddImage({ Image = 8119252523, Height = 120, Fit = "Crop", Caption = "Preview" })
+```
+See [Stats and images](#stats-and-images).
+
 ## "..." menus
 
 A menu behaves like a section: every `Add...` method works inside it, including dropdowns and color pickers.
@@ -274,6 +312,10 @@ local panel = Window:CreatePanel({
     Closable = true,
     Pinned = false,     -- true: stays visible while the main menu is hidden
     Open = true,
+    Minimizable = true, -- the "-" button
+    AutoSize = false,   -- true: the height follows the content
+    PinButton = true,   -- show the pin button
+    Temporary = false,  -- true: not stored in configs
 })
 local section = panel:AddSection({ Name = "Quick", Side = "Left" })
 section:AddToggle({ Name = "Night mode" })
@@ -284,6 +326,7 @@ section:AddToggle({ Name = "Night mode" })
 | `panel:AddSection(options)` / `GetSection(name)` | Blocks, same as in a tab |
 | `panel:SetOpen(bool)` / `Toggle()` / `IsOpen()` | |
 | `panel:SetPinned(bool)` | |
+| `panel:SetMinimized(bool)` / `IsMinimized()` | Collapse to the header. The top edge stays where it is |
 | `panel:SetTitle(text)` | |
 | `panel:SetPosition(vector2)` | Pixels |
 | `panel:SetSize(vector2)` / `GetSize()` | |
@@ -291,7 +334,102 @@ section:AddToggle({ Name = "Night mode" })
 | `panel:Destroy()` | Remove. Blocks that came from a tab go back |
 
 Drag the header to move it, drag the bottom right corner to resize it.
-The close button hides a window you created. For a popped-out block it returns the block to its tab.
+The `-` button collapses the window to its header without moving it. The close button hides a window you created. For a popped-out block it returns the block to its tab.
+
+## Widgets and the keybind list
+
+A widget is a floating window that is **pinned**: it stays on screen when the main menu is closed.
+Use it for statistics, pictures, small controls. The `-` button collapses it to its header and the top edge does not move.
+
+```lua
+local stats = Window:CreateWidget({
+    Title = "Stats",
+    Icon = "monitor",
+    Position = Vector2.new(16, 16), -- pixels
+    Size = Vector2.new(220, 120),
+    AutoSize = true,
+})
+local block = stats:AddSection({ Name = "Live", Header = false })
+block:AddStat({ Text = "{fps} FPS   {ping} ms" })
+block:AddImage({ Image = 8119252523, Height = 120 })
+```
+
+`CreateWidget` takes the same options as `CreatePanel`, with `Pinned = true` by default.
+A widget is identified by `widget:<Title>`; keep titles unique so configs can restore it.
+
+```lua
+local binds = Window:CreateKeybindList({
+    Title = "Keybinds",
+    Position = Vector2.new(16, 420),
+    Width = 220,
+    OnlyActive = false, -- true: show only binds that are on
+})
+binds:SetOnlyActive(true)
+binds:Toggle()
+```
+
+The list shows every keybind with its key and state. A keybind can opt out with `ShowInList = false`.
+Calling `CreateKeybindList` again returns the same window.
+
+## Open button
+
+The button that shows the menu when it is hidden. Pass a table as `OpenButton` in `CreateWindow` or call `Window:SetOpenButton(table)` later. Only the fields you pass change.
+
+| Field | Default | Description |
+|---|---|---|
+| `Position` | `"Top"` | `Top`, `TopLeft`, `TopRight`, `Left`, `Right`, `Bottom`, `BottomLeft`, `BottomRight`, a `UDim2` or a `Vector2` (pixels) |
+| `Shape` | `"Circle"` | `Circle`, `Pill`, `Rounded`, `Square` |
+| `Size` | `44` | Height in pixels |
+| `Icon` | window icon | Icon name |
+| `Image` | none | Asset id or link. Replaces the icon |
+| `Text` | `""` | Text on the button. Templates: `{fps}`, `{ping}`... |
+| `Info` | none | Lines of text, a string, or a function returning them. Templates work |
+| `InfoMode` | `"Hover"` | `Hover` (card on mouse over), `Always`, `Never` |
+| `ShowWhen` | `"Hidden"` | `Hidden` (menu closed), `Always`, `Never` |
+| `Draggable` | `true` | Move it with the mouse. The position is saved in configs |
+| `BackgroundColor`, `StrokeColor`, `IconColor`, `TextColor` | theme | Colors |
+| `Transparency` | `0` | Background transparency |
+| `OnClick` | none | `function(window)` instead of toggling the menu |
+
+```lua
+Window:SetOpenButton({
+    Position = "TopRight",
+    Shape = "Pill",
+    Text = "{fps} FPS",
+    Info = { "Ping: {ping} ms", "Time: {time}" },
+    InfoMode = "Hover",
+})
+Window.OpenButton:SetPosition(Vector2.new(200, 40))
+print(Window.OpenButton:Get().Shape)
+```
+
+## Stats and images
+
+Templates: `{fps}`, `{ping}`, `{time}`, `{date}`, `{memory}`, `{players}`, `{name}`, `{displayname}`, `{placeid}`, `{uptime}`, `{executor}`.
+Unknown names stay as written. A stat that errors shows `?`.
+
+```lua
+Lumen:RegisterStat("coins", function() return 1234 end)
+print(Lumen:Format("Coins: {coins}"))
+```
+
+`Section:AddStat({ Text, Name?, Interval? })` is a label that refreshes itself (`Interval` in seconds, `0.5` by default).
+`Section:AddImage({ Image, Height?, Fit?, Caption? })` shows a picture.
+An image can be an asset id, `rbxassetid://...`, or an `https://` link.
+Links need `writefile`, `getcustomasset` and `HttpGet`; the file is cached in `Lumen.win/<Hub>/assets/`.
+
+## Tab alignment
+
+| Value | Result |
+|---|---|
+| `Left` | Tabs start at the left and grow to the right |
+| `Center` | Tabs sit in the middle and grow outward from the center |
+| `Right` | Tabs start at the right edge |
+| `Fill` | Tabs share the full width equally |
+
+```lua
+Window:SetTabAlignment("Center")
+```
 
 ## Code and editor
 
@@ -367,8 +505,68 @@ Types: `Info`, `Success`, `Warning`, `Error`. Optional `Icon`.
 
 Elements with a `Flag` appear in `Lumen.Flags` and in the config. Flags must be unique.
 Treat `Lumen.Flags` as read-only and use `Lumen:SetFlag`.
-The settings tab uses `_theme`, `_accent`, `_animation`, `_menuKey`, `_snow`, `_snowCount`, `_snowSpeed`,
-`_snowWind`, `_snowColor`, `_snowId`, `_snowStyle`, `_snowMouse`, `_snowIdle`, `_snowMove`.
+
+### Files
+
+Configs are stored in the executor workspace:
+
+```
+workspace/
+  Lumen.win/
+    <Hub>/
+      <name>.json     saved configs
+      autoload.txt    name of the config loaded on start
+      assets/         cached images
+```
+
+`<Hub>` comes from the `Hub` option (the window title by default). Names are cleaned: only letters, digits, spaces, `-`, `_` remain.
+Without a file system (`writefile` missing) everything still works but lives in memory until the script is unloaded.
+
+```lua
+Lumen:SaveConfig("legit")
+Lumen:LoadConfigFile("legit")
+print(table.concat(Lumen:ListConfigs(), ", "))
+Lumen:SetAutoload("legit")   -- loaded every time the script starts
+Lumen:SetAutoload(nil)       -- off
+Lumen:DeleteConfig("legit")
+```
+
+The settings tab has the same functions: pick a config, Save, Load, Delete, "Auto load this config", "Auto save changes",
+and Share (copy the JSON, paste it back with Import).
+
+### Auto load
+
+When `CreateWindow` runs it reads `autoload.txt` and loads that config right after your script finishes building the interface.
+Values for elements that are created later are kept and applied as soon as the element exists, so the order of your code does not matter.
+`Config = "name"` in `CreateWindow` overrides the saved choice and `AutoLoad = false` skips it.
+
+### Format (version 2)
+
+```json
+{
+  "version": 2,
+  "flags": { "speed": 40, "esp": true },
+  "window": {
+    "width": 633, "height": 766,
+    "position": [0.5, 0, 0.1, 0],
+    "minimized": false, "tab": "Main", "tabAlignment": "Center",
+    "animation": "Unfold",
+    "snow": { "Enabled": true, "Style": "Gradient", "Count": 80, "Color": "ffffff" },
+    "keybindsOnlyActive": false,
+    "openButton": [1200, 64]
+  },
+  "layout": { "tab:Main/Movement": { "host": "tab:Main", "side": "Left", "order": 1 } },
+  "panels": {
+    "widget:Stats": { "open": true, "pinned": true, "minimized": false, "x": 16, "y": 16, "w": 220, "h": 120 }
+  }
+}
+```
+
+Window size, position, selected tab, every floating window and widget (open state, position, size, minimized) and the block layout are restored.
+Code is never stored, so a shared config cannot run scripts. The old 3.0 flat format still loads.
+
+The settings tab uses the flags `_theme`, `_accent`, `_animation`, `_menuKey`, `_tabAlignment`, `_openButtonWhen`,
+`_snow`, `_snowCount`, `_snowSpeed`, `_snowWind`, `_snowColor`, `_snowId`, `_snowStyle`, `_snowMouse`, `_snowIdle`, `_snowMove`.
 
 ## Themes and icons
 
